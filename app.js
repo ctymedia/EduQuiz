@@ -920,8 +920,8 @@ function renderAI(){
   <div class="row"><label class="small">Số câu <input id="aiCount" type="number" value="10" min="1" max="40" style="width:90px"></label>
   <label class="small">Mức độ <select id="aiLevel" style="width:auto"><option>Dễ</option><option selected>Trung bình</option><option>Khó</option><option>Hỗn hợp</option></select></label>
   <label class="small">Thời gian/câu <select id="aiTime" style="width:auto">${[10,15,20,25,30,45,60,90,120].map(t=>`<option ${t===20?'selected':''} value="${t}">${t} giây</option>`).join('')}</select></label></div>
-  <label class="small"><b>Tài liệu tham khảo (không bắt buộc):</b> PDF, Word (.docx) hoặc ảnh. Có thể bấm Ctrl+V để dán ảnh chụp màn hình vào khung dưới. File chỉ dùng để tạo câu hỏi trong lần này, <b>không lưu vào hệ thống</b> để tránh tốn lưu lượng.</label>
-  <input type="file" id="aiFile" accept=".pdf,.docx,image/*">
+  <label class="small"><b>Tài liệu tham khảo (không bắt buộc):</b> PDF, Word (.docx) hoặc ảnh — có thể chọn nhiều tài liệu cùng lúc. Có thể bấm Ctrl+V để dán ảnh chụp màn hình vào khung dưới. File chỉ dùng để tạo câu hỏi trong lần này, <b>không lưu vào hệ thống</b> để tránh tốn lưu lượng.</label>
+  <input type="file" id="aiFile" accept=".pdf,.docx,image/*" multiple>
   <div id="aiFileName" class="small" style="margin:4px 0"></div>
   <div class="row"><a class="btn light" href="https://taphuan.nxbgd.vn/" target="_blank" rel="noopener">📚 Mở SGK phổ thông</a><span class="small">Mở kho sách giáo khoa điện tử của NXB Giáo dục để tham khảo nội dung khi tạo đề.</span></div>
   <div id="aiPaste" contenteditable="true" style="border:2px dashed #bbb;border-radius:10px;padding:14px;min-height:56px;background:#fff">Bấm vào đây rồi nhấn Ctrl+V để dán ảnh chụp màn hình…</div>
@@ -943,7 +943,7 @@ function renderAI(){
     $('#saveKeyMsg').textContent = 'Đã lưu API key thành công ✔ Từ nay thầy/cô không cần dán lại key nữa.'; };
   window.__eqPasteSink = f=>{ pastedImages.push(f); drawPastePrev(); };
   $('#aiPaste').addEventListener('paste', e=>{ const item=[...(e.clipboardData?.items||[])].find(x=>x.type.startsWith('image/')); if(item){ e.preventDefault(); pastedImages.push(item.getAsFile()); drawPastePrev(); } });
-  $('#aiFile').addEventListener('change', ()=>{ const f=$('#aiFile').files[0]; $('#aiFileName').innerHTML = f? `📎 Tài liệu đính kèm: <b>${esc(f.name)}</b> (${(f.size/1024).toFixed(0)} KB)` : ''; });
+  $('#aiFile').addEventListener('change', ()=>{ const fs=[...$('#aiFile').files]; $('#aiFileName').innerHTML = fs.length? `📎 Đã chọn ${fs.length} tài liệu: ${fs.map(f=>`<b>${esc(f.name)}</b> (${(f.size/1024).toFixed(0)} KB)`).join(', ')}` : ''; });
   $('#doAI').onclick=async()=>{
     const topic=$('#aiTopic').value.trim(); if(!topic) return alert('Thầy/cô nhập chủ đề trước nhé!');
     if ($('#doAI').disabled) return;
@@ -958,8 +958,7 @@ function renderAI(){
     $('#doAI').disabled = true; $('#aiCancel').style.display = ''; $('#aiCancel').onclick = ()=>ac.abort();
     try{
       const allParts=[], docNames=[];
-      const upFile = $('#aiFile').files[0];
-      if (upFile){ const e1=await extractFileForAI(upFile); allParts.push(...e1.parts); docNames.push(upFile.name); }
+      for (const upFile of $('#aiFile').files){ const e1=await extractFileForAI(upFile); allParts.push(...e1.parts); docNames.push(upFile.name); }
       for (let k=0;k<pastedImages.length;k++){ const e2=await extractFileForAI(pastedImages[k]); allParts.push(...e2.parts); docNames.push('Ảnh chụp màn hình '+(k+1)); }
       const extra = { parts: allParts, note: docNames.length? ' (dựa trên tài liệu: '+docNames.join(', ')+')' : '' };
       const hasDoc = extra.parts.length>0;
