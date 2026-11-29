@@ -950,7 +950,7 @@ function renderAI(){
     const count=Math.max(1,Math.min(40,+$('#aiCount').value||10)), ownKey=($('#aiKey').value.trim()||localStorage.getItem('eq_my_key')||''); if($('#aiKey').value.trim()) localStorage.setItem('eq_my_key',$('#aiKey').value.trim());
     // Chong treo: co dong ho dem giay, bao dang thu model nao, nut Huy, va thoi han toi da — khong de trang dung yen vo han
     const ac = new AbortController();
-    const ctl = { signal: ac.signal, deadline: Date.now() + 180000, model: '', phase: 'Đang tạo câu hỏi' };
+    const ctl = { signal: ac.signal, deadline: Date.now() + Math.min(420000, Math.max(180000, count*9000)), model: '', phase: 'Đang tạo câu hỏi' };
     ctl.onProgress = m => { ctl.model = m; };
     const startedAt = Date.now();
     const drawStatus = ()=>{ const s = Math.floor((Date.now()-startedAt)/1000); $('#aiStatus').textContent = (ctl.phase||'Đang tạo câu hỏi')+', thầy/cô chờ một chút… ('+s+' giây'+(ctl.model?', đang thử model '+ctl.model:'')+')'; };
@@ -963,11 +963,11 @@ function renderAI(){
       for (let k=0;k<pastedImages.length;k++){ const e2=await extractFileForAI(pastedImages[k]); allParts.push(...e2.parts); docNames.push('Ảnh chụp màn hình '+(k+1)); }
       const extra = { parts: allParts, note: docNames.length? ' (dựa trên tài liệu: '+docNames.join(', ')+')' : '' };
       const hasDoc = extra.parts.length>0;
-      const docGrounding = hasDoc ? 'TÀI LIỆU LÀ CĂN CỨ KIẾN THỨC: Hãy học và nắm kiến thức trong tài liệu đính kèm, rồi ra đề kiểm tra đúng phần kiến thức đó. Được diễn đạt lại, đổi cách hỏi, vận dụng kiến thức vào ví dụ/tình huống/số liệu mới và hỏi cùng một kiến thức ở nhiều góc độ để tạo đủ số câu yêu cầu; không bị giới hạn bởi số ý nêu trực tiếp trong tài liệu. Tuy nhiên không đưa vào kiến thức, khái niệm, định nghĩa hay nội dung ngoài phạm vi kiến thức của tài liệu, và không làm trái với tài liệu. Chủ đề ở trên chỉ là phạm vi mong muốn; phần nào nằm ngoài kiến thức tài liệu thì bỏ qua. Trong "solution", nêu ngắn gọn kiến thức trong tài liệu mà câu hỏi kiểm tra.\n' : '';
+      const docGrounding = hasDoc ? 'TÀI LIỆU LÀ CĂN CỨ KIẾN THỨC: Hãy đóng vai giáo viên chuyên gia về lĩnh vực của tài liệu: học và nắm vững kiến thức trong tài liệu đính kèm, xác định các trọng tâm kiến thức, rồi ra đề đa dạng (nhận biết, thông hiểu, vận dụng) đúng các trọng tâm đó, tránh hỏi vụn vặt ngoài trọng tâm. Được diễn đạt lại, đổi cách hỏi, vận dụng kiến thức vào ví dụ/tình huống/số liệu mới và hỏi cùng một kiến thức ở nhiều góc độ để tạo đủ số câu yêu cầu; không bị giới hạn bởi số ý nêu trực tiếp trong tài liệu. Tuy nhiên không đưa vào kiến thức, khái niệm, định nghĩa hay nội dung ngoài phạm vi kiến thức của tài liệu, và không làm trái với tài liệu. Chủ đề ở trên chỉ là phạm vi mong muốn; phần nào nằm ngoài kiến thức tài liệu thì bỏ qua. Trong "solution", nêu ngắn gọn kiến thức trong tài liệu mà câu hỏi kiểm tra.\n' : '';
       const aiTime = +$('#aiTime').value;
       const requestQuestions = async(need, avoidTexts)=>{
         const avoid = avoidTexts.length ? `\nKhông được trùng hoặc gần giống các câu đã có sau đây:\n${avoidTexts.slice(-40).map((t,i)=>`${i+1}. ${String(t).slice(0,180)}`).join('\n')}` : '';
-        const prompt=`Hãy tạo đúng ${need} câu hỏi trắc nghiệm 4 phương án bằng TIẾNG VIỆT về chủ đề: "${topic}". Mức độ: ${$('#aiLevel').value}.
+        const prompt=`Hãy đóng vai giáo viên chuyên gia về lĩnh vực này và tạo đúng ${need} câu hỏi trắc nghiệm 4 phương án bằng TIẾNG VIỆT về chủ đề: "${topic}". Mức độ: ${$('#aiLevel').value}. Các câu phải đa dạng, đúng trọng tâm kiến thức, không lặp lại nội dung hay ý hỏi của nhau.
 ${docGrounding}Mỗi câu có đúng 1 đáp án đúng và 3 phương án sai hợp lý nhưng không tương đương đáp án đúng. Được dùng công thức dạng $...$ (LaTeX) và công thức hóa học khi cần.
 Trước khi chốt đáp án, hãy tự giải từng câu: với câu Toán phải tính toán cẩn thận, kiểm tra kết quả tính được khớp đúng một phương án; không để hai phương án tương đương nhau (ví dụ 1/2 và 0,5).
 Chỉ trả về JSON thuần (không markdown) dạng: {"questions":[{"text":"...","answers":["...","...","...","..."],"correct":0,"solution":"lời giải hoặc lý do ngắn gọn chứng minh đáp án"}]}. Mọi dấu gạch chéo ngược trong công thức LaTeX phải được thoát đúng chuẩn JSON (viết hai dấu gạch chéo ngược thay cho một dấu, ví dụ $\\\\frac{1}{2}$).
@@ -975,10 +975,11 @@ correct là vị trí đáp án đúng từ 0 đến 3, hãy xáo trộn vị tr
         return generateAIJson([{text:prompt}, ...extra.parts], ownKey, ctl);
       };
       let candidates=[]; const seenAI=new Set();
-      for(let round=0; round<4 && candidates.length<count; round++){
-        ctl.phase = round===0 ? (hasDoc?'Đang tạo câu hỏi theo kiến thức tài liệu':'Đang tạo câu hỏi') : 'Đang bổ sung câu còn thiếu';
-        const parsed = await requestQuestions(count-candidates.length, candidates.map(q=>q.text));
-        candidates.push(...collectAIQuestions(parsed, aiTime, seenAI, count-candidates.length));
+      for(let round=0; round<12 && candidates.length<count; round++){
+        ctl.phase = round===0 ? (hasDoc?'Đang tạo câu hỏi theo kiến thức tài liệu':'Đang tạo câu hỏi') : `Đang bổ sung câu còn thiếu (${candidates.length}/${count})`;
+        const needNow=count-candidates.length;
+        const parsed = await requestQuestions(Math.min(10, needNow), candidates.map(q=>q.text));
+        candidates.push(...collectAIQuestions(parsed, aiTime, seenAI, needNow));
       }
       if(candidates.length<count) throw new Error(hasDoc ? `AI chưa tạo đủ ${count} câu đạt kiểm tra theo kiến thức tài liệu (mới có ${candidates.length} câu). Thầy/cô bấm tạo lại nhé!` : `AI chưa tạo đủ ${count} câu hợp lệ (mới có ${candidates.length} câu đạt kiểm tra định dạng và không trùng lặp). Thầy/cô bấm tạo lại nhé!`);
       let replacedAI=0, correctedAI=0;
@@ -996,11 +997,14 @@ correct là vị trí đáp án đúng từ 0 đến 3, hãy xáo trộn vị tr
         }
         ctl.phase='Đang thay câu chưa đạt kiểm chứng';
         const keep=candidates.filter((_,i)=>!disputed.includes(i));
-        const parsed=await requestQuestions(disputed.length, candidates.map(q=>q.text));
-        const fresh=collectAIQuestions(parsed, aiTime, seenAI, disputed.length);
+        const fresh=[];
+        for(let br=0; br<6 && fresh.length<disputed.length; br++){
+          const parsed=await requestQuestions(Math.min(10, disputed.length-fresh.length), [...candidates.map(q=>q.text), ...fresh.map(q=>q.text)]);
+          fresh.push(...collectAIQuestions(parsed, aiTime, seenAI, disputed.length-fresh.length));
+        }
         candidates=[...keep,...fresh]; replacedAI+=fresh.length;
-        for(let f=0; f<2 && candidates.length<count; f++){
-          const p2=await requestQuestions(count-candidates.length, candidates.map(q=>q.text));
+        for(let f=0; f<6 && candidates.length<count; f++){
+          const p2=await requestQuestions(Math.min(10, count-candidates.length), candidates.map(q=>q.text));
           candidates.push(...collectAIQuestions(p2, aiTime, seenAI, count-candidates.length));
         }
         if(candidates.length<count) throw new Error(hasDoc ? `AI chưa tạo đủ ${count} câu đạt kiểm chứng theo kiến thức tài liệu (mới có ${candidates.length} câu). Thầy/cô bấm tạo lại nhé!` : `AI chưa tạo đủ ${count} câu đạt kiểm chứng (mới có ${candidates.length} câu). Thầy/cô bấm tạo lại nhé!`);
