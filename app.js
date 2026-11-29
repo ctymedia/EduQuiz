@@ -785,6 +785,60 @@ async function extractFileForAI(file){
   return { parts:[], note:'' };
 }
 
+function parseAIJson(raw){
+  const text=String(raw||'').replace(/```json|```/g,'').trim();
+  try{ return JSON.parse(text); }catch{}
+  const start=text.indexOf('{'), end=text.lastIndexOf('}');
+  if(start>=0&&end>start) return JSON.parse(text.slice(start,end+1));
+  throw new Error('AI trả về không đúng định dạng JSON.');
+}
+const aiNormText = s => String(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
+function aiNumericValue(s){
+  let t=String(s||'').trim().replace(/\$/g,'').replace(/\s+/g,'');
+  if(!t) return null;
+  let pct=false; if(t.endsWith('%')){ pct=true; t=t.slice(0,-1); }
+  const num=x=>{ let v=String(x); if(/^-?\d{1,3}(\.\d{3})+(,\d+)?$/.test(v)) v=v.replace(/\./g,'').replace(',','.'); else if(v.includes(',')&&v.includes('.')) v=v.replace(/\./g,'').replace(',','.'); else v=v.replace(',','.'); return parseFloat(v); };
+  const frac=t.match(/^(-?\d+(?:[.,]\d+)?)\/(-?\d+(?:[.,]\d+)?)$/);
+  if(frac){ const d=num(frac[2]); if(!d||!Number.isFinite(d)) return null; const v=num(frac[1])/d; return Number.isFinite(v)?(pct?v/100:v):null; }
+  if(/^-?\d+(?:[.,]\d+)?$/.test(t)){ const v=num(t); return Number.isFinite(v)?(pct?v/100:v):null; }
+  return null;
+}
+function aiBalancedMath(s){
+  const t=String(s||''); if(((t.match(/\$/g)||[]).length%2)!==0) return false;
+  let depth=0; for(const ch of t){ if(ch==='{') depth++; else if(ch==='}'){ depth--; if(depth<0) return false; } }
+  return depth===0;
+}
+function normalizeAIQuestion(q,time){
+  if(!q||typeof q!=='object') return null;
+  const text=String(q.text||'').trim();
+  if(text.length<3||!aiBalancedMath(text)) return null;
+  if(!Array.isArray(q.answers)||q.answers.length!==4) return null;
+  const answers=q.answers.map(a=>String(a??'').trim().replace(/^[A-D][\.)]\s*/i,''));
+  if(answers.some(a=>!a||!aiBalancedMath(a))) return null;
+  const correct=(typeof q.correct==='string'&&/^\d+$/.test(q.correct.trim()))?+q.correct:q.correct;
+  if(!Number.isInteger(correct)||correct<0||correct>3) return null;
+  const seen=new Set(), nums=[];
+  for(const a of answers){ const k=aiNormText(a); if(!k||seen.has(k)) return null; seen.add(k); const nv=aiNumericValue(a); if(nv!==null){ if(nums.some(x=>Math.abs(x-nv)<1e-9)) return null; nums.push(nv); } }
+  return {text,type:'quiz',answers,correct,time:+time||20,points:1000,media:null,solution:String(q.solution||'').trim()};
+}
+function collectAIQuestions(parsed,time,seen,limit){
+  const out=[]; const list=Array.isArray(parsed)?parsed:(parsed?.questions||[]);
+  for(const raw of list){ const q=normalizeAIQuestion(raw,time); if(!q) continue; const key=aiNormText(q.text); if(!key||seen.has(key)) continue; seen.add(key); out.push(q); if(out.length>=limit) break; }
+  return out;
+}
+async function verifyAIQuestions(qs,topic,extraParts,ownKey,ctl){
+  const checks=new Map(); const chunkSize=8;
+  for(let start=0;start<qs.length;start+=chunkSize){
+    const chunk=qs.slice(start,start+chunkSize);
+    const payload=chunk.map((q,i)=>({index:start+i,text:q.text,answers:q.answers}));
+    const prompt='Bạn là giáo viên kiểm chứng đề trắc nghiệm. Chủ đề: "'+topic+'". Hãy TỰ GIẢI từng câu dưới đây một cách độc lập, không đoán theo vị trí phương án. Với câu Toán, hãy tính toán cẩn thận từng bước và đối chiếu kết quả với từng phương án; chú ý các phương án tương đương nhau (ví dụ 1/2 và 0,5). Chỉ trả về JSON thuần dạng {"checks":[{"index":0,"answer":0,"confidence":"high","solution":"lời giải ngắn gọn","issue":""}]}. answer là vị trí đáp án đúng từ 0 đến 3. Nếu câu mơ hồ, không có đáp án đúng, hoặc có hơn một đáp án đúng, đặt answer=-1 và ghi lý do vào issue. Dữ liệu câu hỏi: '+JSON.stringify(payload);
+    const raw=await generateWithRotation([{text:prompt},...extraParts],ownKey,ctl);
+    const parsed=parseAIJson(raw); const list=Array.isArray(parsed)?parsed:(parsed.checks||[]);
+    for(const c of list){ const idx=+c?.index; if(!Number.isInteger(idx)) continue; const ans=+c?.answer; checks.set(idx,{answer:Number.isInteger(ans)?ans:-1,confidence:String(c?.confidence||'').toLowerCase(),solution:String(c?.solution||''),issue:String(c?.issue||'')}); }
+  }
+  return checks;
+}
+
 // ---------- Tạo đề bằng AI ----------
 function renderAI(){
   app.innerHTML=`<div class="card"><h1>🤖 Tạo đề bằng AI (Google Gemini)</h1>
@@ -803,6 +857,7 @@ function renderAI(){
   <div class="row"><a class="btn light" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">🔑 Tới trang lấy API key miễn phí</a><button class="btn" id="saveKey" type="button">💾 Lưu API key</button><span class="small" id="saveKeyMsg"></span></div>
   <p class="small">Key sẽ được lưu vào kho key chung của hệ thống để dùng chung; lần sau thầy/cô không cần nhập lại.</p>
   <button class="btn green" id="doAI">✨ Tạo câu hỏi bằng AI</button> <button class="btn red" id="aiCancel" type="button" style="display:none">⏹ Huỷ tạo</button> <span id="aiStatus" class="small"></span>
+  <p class="small">Hệ thống tự kiểm tra đủ số câu, loại câu trùng hoặc lỗi định dạng và kiểm chứng đáp án (đặc biệt câu Toán) trước khi hiện đề. Nếu AI chưa đạt, hệ thống sẽ tự tạo bổ sung hoặc báo tạo lại thay vì đưa ra đề thiếu hay sai đáp án.</p>
   <div id="aiResult" style="margin-top:14px"></div></div>`;
   let pastedImages = aiPastedImages;
   const drawPastePrev = ()=>{ const box=$('#aiPastePrev'); if(!box) return;
@@ -821,10 +876,10 @@ function renderAI(){
     const count=Math.max(1,Math.min(40,+$('#aiCount').value||10)), ownKey=($('#aiKey').value.trim()||localStorage.getItem('eq_my_key')||''); if($('#aiKey').value.trim()) localStorage.setItem('eq_my_key',$('#aiKey').value.trim());
     // Chong treo: co dong ho dem giay, bao dang thu model nao, nut Huy, va thoi han toi da — khong de trang dung yen vo han
     const ac = new AbortController();
-    const ctl = { signal: ac.signal, deadline: Date.now() + AI_TOTAL_TIMEOUT_MS, model: '' };
+    const ctl = { signal: ac.signal, deadline: Date.now() + 180000, model: '', phase: 'Đang tạo câu hỏi' };
     ctl.onProgress = m => { ctl.model = m; };
     const startedAt = Date.now();
-    const drawStatus = ()=>{ const s = Math.floor((Date.now()-startedAt)/1000); $('#aiStatus').textContent = 'Đang tạo câu hỏi, thầy/cô chờ một chút… ('+s+' giây'+(ctl.model?', đang thử model '+ctl.model:'')+')'; };
+    const drawStatus = ()=>{ const s = Math.floor((Date.now()-startedAt)/1000); $('#aiStatus').textContent = (ctl.phase||'Đang tạo câu hỏi')+', thầy/cô chờ một chút… ('+s+' giây'+(ctl.model?', đang thử model '+ctl.model:'')+')'; };
     drawStatus(); const statusTimer = setInterval(drawStatus, 1000);
     $('#doAI').disabled = true; $('#aiCancel').style.display = ''; $('#aiCancel').onclick = ()=>ac.abort();
     try{
@@ -833,16 +888,50 @@ function renderAI(){
       if (upFile){ const e1=await extractFileForAI(upFile); allParts.push(...e1.parts); docNames.push(upFile.name); }
       for (let k=0;k<pastedImages.length;k++){ const e2=await extractFileForAI(pastedImages[k]); allParts.push(...e2.parts); docNames.push('Ảnh chụp màn hình '+(k+1)); }
       const extra = { parts: allParts, note: docNames.length? ' (dựa trên tài liệu: '+docNames.join(', ')+')' : '' };
-      const prompt=`Hãy tạo đúng ${count} câu hỏi trắc nghiệm 4 phương án bằng TIẾNG VIỆT về chủ đề: "${topic}". Mức độ: ${$('#aiLevel').value}.
-Mỗi câu có đúng 1 đáp án đúng. Được dùng công thức dạng $...$ (LaTeX) và hóa học $\\ce{...}$ khi cần.
-Chỉ trả về JSON thuần (không markdown) dạng: {"questions":[{"text":"...","answers":["...","...","...","..."],"correct":0}]}
-correct là vị trí đáp án đúng từ 0 đến 3, hãy xáo trộn vị trí đáp án đúng giữa các câu.`;
-      const parts=[{text:prompt}, ...extra.parts];
-      const raw = await generateWithRotation(parts, ownKey, ctl);
-      const parsed = JSON.parse(raw.replace(/```json|```/g,'').trim());
-      const qs = (parsed.questions||[]).map(q=>({ text:String(q.text||''), type:'quiz', answers:(q.answers||[]).slice(0,4).map(String), correct:Math.min(3,Math.max(0,+q.correct||0)), time:+$('#aiTime').value, points:1000, media:null })).filter(q=>q.text&&q.answers.length===4);
-      if(!qs.length) throw new Error('AI trả về không đúng định dạng. Thầy/cô thử lại nhé!');
-      $('#aiStatus').textContent=`Đã tạo ${qs.length} câu${extra.note}.`;
+      const aiTime = +$('#aiTime').value;
+      const requestQuestions = async(need, avoidTexts)=>{
+        const avoid = avoidTexts.length ? `\nKhông được trùng hoặc gần giống các câu đã có sau đây:\n${avoidTexts.slice(-40).map((t,i)=>`${i+1}. ${String(t).slice(0,180)}`).join('\n')}` : '';
+        const prompt=`Hãy tạo đúng ${need} câu hỏi trắc nghiệm 4 phương án bằng TIẾNG VIỆT về chủ đề: "${topic}". Mức độ: ${$('#aiLevel').value}.
+Mỗi câu có đúng 1 đáp án đúng và 3 phương án sai hợp lý nhưng không tương đương đáp án đúng. Được dùng công thức dạng $...$ (LaTeX) và công thức hóa học khi cần.
+Trước khi chốt đáp án, hãy tự giải từng câu: với câu Toán phải tính toán cẩn thận, kiểm tra kết quả tính được khớp đúng một phương án; không để hai phương án tương đương nhau (ví dụ 1/2 và 0,5).
+Chỉ trả về JSON thuần (không markdown) dạng: {"questions":[{"text":"...","answers":["...","...","...","..."],"correct":0,"solution":"lời giải hoặc lý do ngắn gọn chứng minh đáp án"}]}
+correct là vị trí đáp án đúng từ 0 đến 3, hãy xáo trộn vị trí đáp án đúng giữa các câu.${avoid}`;
+        const raw = await generateWithRotation([{text:prompt}, ...extra.parts], ownKey, ctl);
+        return parseAIJson(raw);
+      };
+      let candidates=[]; const seenAI=new Set();
+      for(let round=0; round<4 && candidates.length<count; round++){
+        ctl.phase = round===0 ? 'Đang tạo câu hỏi' : 'Đang bổ sung câu còn thiếu';
+        const parsed = await requestQuestions(count-candidates.length, candidates.map(q=>q.text));
+        candidates.push(...collectAIQuestions(parsed, aiTime, seenAI, count-candidates.length));
+      }
+      if(candidates.length<count) throw new Error(`AI chưa tạo đủ ${count} câu hợp lệ (mới có ${candidates.length} câu đạt kiểm tra định dạng và không trùng lặp). Thầy/cô bấm tạo lại nhé!`);
+      let replacedAI=0, correctedAI=0;
+      for(let vround=0; vround<3; vround++){
+        ctl.phase='Đang kiểm chứng đáp án';
+        const checks=await verifyAIQuestions(candidates, topic, extra.parts, ownKey, ctl);
+        const disputed=[];
+        candidates.forEach((q,i)=>{ const c=checks.get(i); if(!c||c.answer!==q.correct) disputed.push(i); });
+        if(!disputed.length) break;
+        if(vround===2){
+          let unresolved=0;
+          disputed.forEach(i=>{ const c=checks.get(i); if(c&&c.answer>=0&&c.answer<=3&&c.confidence==='high'){ candidates[i].correct=c.answer; correctedAI++; } else unresolved++; });
+          if(unresolved) throw new Error('Một số câu AI chưa đạt kiểm chứng đáp án nên hệ thống không đưa ra đề này để tránh sai đáp án. Thầy/cô bấm tạo lại nhé!');
+          break;
+        }
+        ctl.phase='Đang thay câu chưa đạt kiểm chứng';
+        const keep=candidates.filter((_,i)=>!disputed.includes(i));
+        const parsed=await requestQuestions(disputed.length, candidates.map(q=>q.text));
+        const fresh=collectAIQuestions(parsed, aiTime, seenAI, disputed.length);
+        candidates=[...keep,...fresh]; replacedAI+=fresh.length;
+        for(let f=0; f<2 && candidates.length<count; f++){
+          const p2=await requestQuestions(count-candidates.length, candidates.map(q=>q.text));
+          candidates.push(...collectAIQuestions(p2, aiTime, seenAI, count-candidates.length));
+        }
+        if(candidates.length<count) throw new Error(`AI chưa tạo đủ ${count} câu đạt kiểm chứng (mới có ${candidates.length} câu). Thầy/cô bấm tạo lại nhé!`);
+      }
+      const qs=candidates.slice(0,count).map(q=>({text:q.text,type:'quiz',answers:q.answers,correct:q.correct,time:q.time,points:1000,media:null}));
+      $('#aiStatus').textContent=`Đã tạo đủ ${qs.length} câu và kiểm chứng đáp án${extra.note}.${replacedAI?` Đã thay ${replacedAI} câu chưa đạt kiểm chứng.`:''}${correctedAI?` Đã sửa vị trí đáp án của ${correctedAI} câu theo kiểm chứng.`:''}`;
       $('#aiResult').innerHTML=`${qs.map((q,i)=>`<p class="small">Câu ${i+1}: ${richHtml(q.text)}<br>${q.answers.map((a,j)=>`${SHAPES[j]} ${richHtml(a)}${j===q.correct?' <b>✔</b>':''}`).join('<br>')}</p>`).join('')}
       <div class="row"><button class="btn green" id="aiSave">💾 Lưu vào thư viện</button><button class="btn light" id="aiEdit">Mở trong trình tạo để sửa</button></div>`;
       $('#aiSave').onclick=async()=>{ const chk=await checkQuizLimits(qs.length); if(chk!==true) return alert(chk);
@@ -1190,6 +1279,23 @@ async function contestCountAbove(code, score){ if (DEMO) return (await contestRe
 async function contestTopResults(code, n){ if (DEMO) return (await contestResults(code)).sort((a,b)=>(b.score-a.score)||(a.finishedAt-b.finishedAt)).slice(0,n);
   try{ const sn=await F.getDocs(F.query(F.collection(db,'contests',code,'results'), F.orderBy('score','desc'), F.limit(n))); return sn.docs.map(d=>({id:d.id,...d.data()})); }
   catch{ return (await contestResults(code)).sort((a,b)=>(b.score-a.score)||(a.finishedAt-b.finishedAt)).slice(0,n); } }
+const resultDuration = r => (r?.durationMs!=null ? +r.durationMs : Math.max(0,(r?.finishedAt||0)-(r?.startedAt||0)));
+const attemptLimitOf = ct => { if(ct?.mode==='homework' && (ct.maxAttempts===0||ct.maxAttempts==='0')) return 0; const n=parseInt(ct?.maxAttempts,10); return Number.isFinite(n)&&n>0?n:1; };
+const attemptsLeftText = ct => attemptLimitOf(ct)===0 ? 'không giới hạn số lần làm' : `tối đa ${attemptLimitOf(ct)} lần làm`;
+const canRetryAttempt = (ct, attemptsBefore) => attemptLimitOf(ct)===0 || ((attemptsBefore||0)+1 < attemptLimitOf(ct));
+function parseHomeworkAttempts(value){ const raw=String(value??'').trim(); if(raw==='') return 1; const n=Number(raw); if(!Number.isInteger(n)||n<0||n>10) return null; return n; }
+async function contestHomeworkRank(code,res){
+  const total=await contestResultCount(code);
+  const better=r=> (r.score||0)>(res.score||0) || ((r.score||0)===(res.score||0) && resultDuration(r)<resultDuration(res));
+  if(DEMO){ const all=await contestResults(code); return {rank:all.filter(better).length+1,total}; }
+  try{
+    const above=await contestCountAbove(code,res.score||0);
+    let equalFaster=0;
+    try{ const c=await F.getCountFromServer(F.query(F.collection(db,'contests',code,'results'),F.where('score','==',res.score||0),F.where('durationMs','<',resultDuration(res)))); equalFaster=c.data().count; }
+    catch{ const sn=await F.getDocs(F.query(F.collection(db,'contests',code,'results'),F.where('score','==',res.score||0))); equalFaster=sn.docs.map(d=>d.data()).filter(r=>resultDuration(r)<resultDuration(res)).length; }
+    return {rank:above+equalFaster+1,total};
+  }catch{ const all=await contestResults(code); return {rank:all.filter(better).length+1,total}; }
+}
 
 // Màn hình giáo viên: tạo + quản lý cuộc thi
 
@@ -1209,24 +1315,26 @@ async function renderHomework(){
   <label class="small grow">Đến ngày giờ <input id="hwEnd" type="datetime-local" value="${dtLocal(now+7*24*3600*1000)}"></label></div>
   <div class="row"><label class="small grow">Tổng thời gian làm bài (phút) <input id="hwMinutes" type="number" value="45" min="1" max="600" style="width:110px"></label>
   <label class="small grow">Tổng điểm của cả bài (điểm) <input id="hwPoints" type="number" value="100" min="1" max="10000" style="width:110px"></label>
-  <label class="small">Số lần làm lại tối đa <input id="hwAttempts" type="number" value="1" min="1" max="10" style="width:90px"></label></div>
+  <label class="small">Số lần làm tối đa (0 = không giới hạn) <input id="hwAttempts" type="number" value="1" min="0" max="10" style="width:90px"></label></div>
   <div class="row"><label class="small grow">Mật mã phòng (không bắt buộc) <input id="hwPass" placeholder="Để trống nếu không đặt mật mã"></label>
   <label class="small">Số câu mỗi lần làm (0 = tất cả) <input id="hwNumQ" type="number" value="0" min="0" max="100" style="width:90px"></label></div>
   <label class="small" style="display:block"><input type="checkbox" id="hwAnti" checked style="width:auto"> ⚠️ Bật chống gian lận (ghi số lần học sinh rời màn hình vào thống kê)</label>
+  <label class="small" style="display:block"><input type="checkbox" id="hwShowRank" style="width:auto"> 🏅 Cho học sinh xem xếp hạng của mình sau khi nộp bài (xếp theo điểm, rồi tổng thời gian làm bài; học sinh chỉ thấy hạng của mình)</label>
   <button class="btn green" id="hwCreate">📚 Tạo bài tập</button>
-  <p class="small">Chế độ bài tập: mỗi câu đúng được <b>tổng điểm ÷ số câu</b> điểm, sai 0 điểm; không tính giờ từng câu — chỉ tính <b>tổng thời gian</b> của cả bài. Học sinh làm theo danh sách câu hỏi bên phải màn hình, nộp bài xong <b>chỉ xem được điểm của mình</b>. Học sinh vào bằng <b>mã phòng 6 số</b> tại Trang chủ hoặc quét QR / bấm liên kết ở mỗi bài tập bên dưới.</p></div>
+  <p class="small">Chế độ bài tập: mỗi câu đúng được <b>tổng điểm ÷ số câu</b> điểm, sai 0 điểm; không tính giờ từng câu — chỉ tính <b>tổng thời gian</b> của cả bài. Học sinh làm theo danh sách câu hỏi bên phải màn hình, nộp bài xong <b>chỉ xem được điểm của mình</b> (và hạng của mình nếu thầy/cô bật mục xem xếp hạng). Học sinh vào bằng <b>mã phòng 6 số</b> tại Trang chủ hoặc quét QR / bấm liên kết ở mỗi bài tập bên dưới.</p></div>
   <div class="card"><h2>Bài tập của tôi (${mine.length})</h2>
-  ${mine.length? mine.map(c=>`<div class="card" style="background:#fafafa"><div class="row"><div class="grow"><b>${esc(c.title)}</b> ${statusOf(c)}<br><span class="small">Mã phòng: <b style="font-size:18px">${esc(c.code)}</b> • ${esc(c.className||'Không chọn lớp')} • ${c.questions?.length||0} câu • ⏱️ ${c.totalMinutes||45} phút • Tổng ${c.totalPoints||100} điểm • Tối đa ${c.maxAttempts||1} lần làm${c.numQuestions>0?` • Mỗi lần làm ${c.numQuestions} câu ngẫu nhiên`:''}<br>Từ ${fmtDT(c.startAt)} đến ${fmtDT(c.endAt)}${c.password?' • Có mật mã':''}</span></div>
-  <button class="btn light" data-hwshare="${c.code}">📱 QR / Liên kết</button><button class="btn" data-hwstats="${c.code}">📊 Thống kê</button>${c.closed?'':`<button class="btn gray" data-hwclose="${c.code}">🔒 Đóng</button>`}<button class="btn red" data-hwdel="${c.code}">Xóa</button></div>
+  ${mine.length? mine.map(c=>`<div class="card" style="background:#fafafa"><div class="row"><div class="grow"><b>${esc(c.title)}</b> ${statusOf(c)}<br><span class="small">Mã phòng: <b style="font-size:18px">${esc(c.code)}</b> • ${esc(c.className||'Không chọn lớp')} • ${c.questions?.length||0} câu • ⏱️ ${c.totalMinutes||45} phút • Tổng ${c.totalPoints||100} điểm • ${attemptsLeftText(c)}${c.showRanking?' • HS xem được hạng':''}${c.numQuestions>0?` • Mỗi lần làm ${c.numQuestions} câu ngẫu nhiên`:''}<br>Từ ${fmtDT(c.startAt)} đến ${fmtDT(c.endAt)}${c.password?' • Có mật mã':''}</span></div>
+  <button class="btn light" data-hwshare="${c.code}">📱 QR / Liên kết</button><button class="btn light" data-hwedit="${c.code}">✏️ Sửa</button><button class="btn" data-hwstats="${c.code}">📊 Thống kê</button>${c.closed?'':`<button class="btn gray" data-hwclose="${c.code}">🔒 Đóng</button>`}<button class="btn red" data-hwdel="${c.code}">Xóa</button></div>
   <div data-hwsharebox="${c.code}" style="display:none;text-align:center">${shareRoomHtml(c.code, 150)}</div></div>`).join('') : '<p class="small">Chưa có bài tập nào.</p>'}</div>`;
   $('#hwCreate').onclick = async()=>{
     const quiz = quizzes.find(q=>q.id===$('#hwQuiz').value); if(!quiz) return alert('Thầy/cô chưa có bộ đề nào. Tạo bộ đề trước nhé!');
     const startAt = new Date($('#hwStart').value).getTime(), endAt = new Date($('#hwEnd').value).getTime();
     if(!startAt||!endAt||endAt<=startAt) return alert('Khung giờ chưa hợp lệ: giờ kết thúc phải sau giờ bắt đầu.');
     const selCls = classes.filter(c=>app.querySelector(`[data-hwclass="${c.id}"]`)?.checked);
+    const hwAttempts = parseHomeworkAttempts($('#hwAttempts').value); if(hwAttempts===null) return alert('Số lần làm tối đa chưa hợp lệ: nhập 0 để không giới hạn, hoặc nhập số từ 1 đến 10.');
     const code = await contestCreate({ cover: quiz.cover||'', contestBg: quiz.contestBg||'', bgFade: quiz.bgFade??85, quizId: quiz.id, title: quiz.title, subject: quiz.subject||'', questions: quiz.questions,
       classId: selCls[0]?.id||'', classIds: selCls.map(c=>c.id), className: selCls.map(c=>c.name).join(', '), startAt, endAt, password: $('#hwPass').value.trim(),
-      maxAttempts: Math.max(1,Math.min(10,+$('#hwAttempts').value||1)), antiCheat: $('#hwAnti').checked, numQuestions: Math.max(0,+$('#hwNumQ').value||0), showLeaderboard: false,
+      maxAttempts: hwAttempts, antiCheat: $('#hwAnti').checked, numQuestions: Math.max(0,+$('#hwNumQ').value||0), showLeaderboard: false, showRanking: $('#hwShowRank').checked,
       mode: 'homework', totalMinutes: Math.max(1,+$('#hwMinutes').value||45), totalPoints: Math.max(1,+$('#hwPoints').value||100),
       ownerUid: me?.uid||'', ownerEmail: me?.email||'', createdAt: Date.now() });
     alert('Đã tạo bài tập! Mã phòng: '+code+'\nThầy/cô gửi mã này cho học sinh, hoặc bấm nút "📱 QR / Liên kết" ở bài tập vừa tạo để chép liên kết / cho học sinh quét mã QR vào thẳng bài tập trong khung giờ đã đặt.');
@@ -1235,8 +1343,40 @@ async function renderHomework(){
   app.querySelectorAll('[data-hwshare]').forEach(b=>b.onclick=()=>{ const el=app.querySelector(`[data-hwsharebox="${b.dataset.hwshare}"]`); el.style.display = el.style.display==='none'?'block':'none'; });
   wireShareRoom(app);
   app.querySelectorAll('[data-hwstats]').forEach(b=>b.onclick=()=>renderContestStats(b.dataset.hwstats));
+  app.querySelectorAll('[data-hwedit]').forEach(b=>b.onclick=()=>renderHomeworkEdit(b.dataset.hwedit));
   app.querySelectorAll('[data-hwdel]').forEach(b=>b.onclick=async()=>{ if(confirm('Xóa bài tập này và toàn bộ kết quả của học sinh?')){ await contestDelete(b.dataset.hwdel); renderHomework(); } });
   app.querySelectorAll('[data-hwclose]').forEach(b=>b.onclick=async()=>{ if(confirm('Đóng bài tập này? Học sinh sẽ không vào làm bài được nữa.')){ await contestPatch(b.dataset.hwclose,{closed:true}); renderHomework(); } });
+}
+
+async function renderHomeworkEdit(code){
+  const ct = await contestGet(code); if(!ct || ct.mode!=='homework'){ alert('Không tìm thấy bài tập.'); return renderHomework(); }
+  const classes = (await store.listClasses()).filter(c=>me?.role==='admin'||c.ownerUid===me?.uid);
+  const selected = new Set((Array.isArray(ct.classIds)&&ct.classIds.length)?ct.classIds:(ct.classId?[ct.classId]:[]));
+  app.innerHTML=`<div class="card"><h1>✏️ Sửa bài tập</h1>
+  <p><b>${esc(ct.title)}</b> • Mã phòng <b>${esc(ct.code)}</b> • ${ct.questions?.length||0} câu<br><span class="small">Thay đổi áp dụng cho các lượt làm sau khi lưu; kết quả đã nộp trước đó được giữ nguyên.</span></p>
+  <label class="small"><b>Chọn lớp</b> (không bắt buộc — chọn 1 hoặc nhiều lớp; nếu có chọn lớp, học sinh chọn lớp rồi chọn tên theo danh sách lớp)</label>
+  <div style="margin:4px 0 10px">${classes.length? classes.map(c=>`<label class="small" style="margin-right:16px"><input type="checkbox" data-hweclass="${c.id}" ${selected.has(c.id)?'checked':''} style="width:auto"> ${esc(c.name)}</label>`).join('') : '<span class="small">Chưa có lớp nào.</span>'}</div>
+  <div class="row"><label class="small grow">Mở bài từ ngày giờ <input id="hweStart" type="datetime-local" value="${dtLocal(ct.startAt)}"></label>
+  <label class="small grow">Đến ngày giờ <input id="hweEnd" type="datetime-local" value="${dtLocal(ct.endAt)}"></label></div>
+  <div class="row"><label class="small grow">Tổng thời gian làm bài (phút) <input id="hweMinutes" type="number" value="${ct.totalMinutes||45}" min="1" max="600" style="width:110px"></label>
+  <label class="small grow">Tổng điểm của cả bài (điểm) <input id="hwePoints" type="number" value="${ct.totalPoints||100}" min="1" max="10000" style="width:110px"></label>
+  <label class="small">Số lần làm tối đa (0 = không giới hạn) <input id="hweAttempts" type="number" value="${attemptLimitOf(ct)}" min="0" max="10" style="width:90px"></label></div>
+  <div class="row"><label class="small grow">Mật mã phòng (không bắt buộc) <input id="hwePass" value="${esc(ct.password||'')}" placeholder="Để trống nếu không đặt mật mã"></label>
+  <label class="small">Số câu mỗi lần làm (0 = tất cả) <input id="hweNumQ" type="number" value="${ct.numQuestions||0}" min="0" max="100" style="width:90px"></label></div>
+  <label class="small" style="display:block"><input type="checkbox" id="hweAnti" ${ct.antiCheat?'checked':''} style="width:auto"> ⚠️ Bật chống gian lận (ghi số lần học sinh rời màn hình vào thống kê)</label>
+  <label class="small" style="display:block"><input type="checkbox" id="hweShowRank" ${ct.showRanking?'checked':''} style="width:auto"> 🏅 Cho học sinh xem xếp hạng của mình sau khi nộp bài (xếp theo điểm, rồi tổng thời gian làm bài; học sinh chỉ thấy hạng của mình)</label>
+  ${ct.closed?'<label class="small" style="display:block"><input type="checkbox" id="hweReopen" style="width:auto"> 🔓 Mở lại bài tập sau khi lưu (bài đang đóng)</label>':''}
+  <div class="row"><button class="btn green" id="hweSave">💾 Lưu thay đổi</button><button class="btn light" id="hweBack">← Quay lại Bài tập của tôi</button></div></div>`;
+  $('#hweBack').onclick=()=>renderHomework();
+  $('#hweSave').onclick=async()=>{
+    const startAt=new Date($('#hweStart').value).getTime(), endAt=new Date($('#hweEnd').value).getTime();
+    if(!startAt||!endAt||endAt<=startAt) return alert('Khung giờ chưa hợp lệ: giờ kết thúc phải sau giờ bắt đầu.');
+    const attempts=parseHomeworkAttempts($('#hweAttempts').value); if(attempts===null) return alert('Số lần làm tối đa chưa hợp lệ: nhập 0 để không giới hạn, hoặc nhập số từ 1 đến 10.');
+    const totalMinutes=Math.max(1,+$('#hweMinutes').value||45), totalPoints=Math.max(1,+$('#hwePoints').value||100);
+    const selCls=classes.filter(c=>app.querySelector(`[data-hweclass="${c.id}"]`)?.checked);
+    await contestPatch(code,{ classId:selCls[0]?.id||'', classIds:selCls.map(c=>c.id), className:selCls.map(c=>c.name).join(', '), startAt, endAt, password:$('#hwePass').value.trim(), maxAttempts:attempts, antiCheat:$('#hweAnti').checked, numQuestions:Math.max(0,+$('#hweNumQ').value||0), totalMinutes, totalPoints, showRanking:$('#hweShowRank').checked, showLeaderboard:false, closed: ct.closed ? !$('#hweReopen')?.checked : false });
+    alert('Đã lưu thay đổi bài tập!'); renderHomework();
+  };
 }
 
 async function renderContests(){
@@ -1294,7 +1434,7 @@ async function renderContestGate(code, nickname){
   if (classIds.length){ try{ const allC = await store.listClasses(); gateClasses = allC.filter(c=>classIds.includes(c.id)); }catch{} }
   const rosterMode = gateClasses.length>0;
   app.innerHTML = `<div class="card join"${ctBgStyle(ct)}><h1>🏆 ${esc(ct.title)}</h1>
-  <p class="small">${ct.className?`Lớp: <b>${esc(ct.className)}</b> • `:''}${ct.numQuestions>0?`Thi ${ct.numQuestions} câu (chọn ngẫu nhiên từ ${ct.questions.length} câu của bộ đề)`:ct.questions.length+' câu hỏi'} • Mỗi em được làm tối đa <b>${ct.maxAttempts||1} lần</b>${ct.mode==='homework'?`<br>📚 <b>Chế độ bài tập:</b> tổng thời gian làm bài <b>${ct.totalMinutes||45} phút</b> • Tổng điểm <b>${ct.totalPoints||100}</b> (đúng mỗi câu được tổng điểm ÷ số câu, sai 0 điểm)`:''}<br>Khung giờ thi: từ <b>${fmtDT(ct.startAt)}</b> đến <b>${fmtDT(ct.endAt)}</b></p>
+  <p class="small">${ct.className?`Lớp: <b>${esc(ct.className)}</b> • `:''}${ct.numQuestions>0?`Thi ${ct.numQuestions} câu (chọn ngẫu nhiên từ ${ct.questions.length} câu của bộ đề)`:ct.questions.length+' câu hỏi'} • ${attemptLimitOf(ct)===0?'Mỗi em được làm <b>không giới hạn số lần</b>':'Mỗi em được làm tối đa <b>'+attemptLimitOf(ct)+' lần</b>'}${ct.mode==='homework'?`<br>📚 <b>Chế độ bài tập:</b> tổng thời gian làm bài <b>${ct.totalMinutes||45} phút</b> • Tổng điểm <b>${ct.totalPoints||100}</b> (đúng mỗi câu được tổng điểm ÷ số câu, sai 0 điểm)${ct.showRanking?' • Nộp bài xong em xem được xếp hạng của mình':''}`:''}<br>Khung giờ thi: từ <b>${fmtDT(ct.startAt)}</b> đến <b>${fmtDT(ct.endAt)}</b></p>
   <div id="ctResume"></div>
   ${open? `${rosterMode? `<label class="small" style="text-align:left;display:block"><b>Chọn lớp của em:</b></label><select id="gClass">${gateClasses.map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select>
   <label class="small" style="text-align:left;display:block"><b>Chọn tên của em trong danh sách lớp:</b></label><select id="gName"></select>` : `<input id="gNick" placeholder="Họ tên của em" value="${esc(nickname||'')}">`}
@@ -1328,7 +1468,8 @@ async function renderContestGate(code, nickname){
     const done = await contestAttemptCount(ct.code, nameKey);
     const localDone = +(localStorage.getItem('eq_ctatt_'+ct.code+'_'+nameKey)||0);
     const used = Math.max(done, localDone);
-    if (used >= (ct.maxAttempts||1)) return alert('Em đã hết số lần làm bài cho phép ('+(ct.maxAttempts||1)+' lần). Em liên hệ thầy/cô nếu cần làm lại nhé!');
+    const limit = attemptLimitOf(ct);
+    if (limit>0 && used >= limit) return alert('Em đã hết số lần làm bài cho phép ('+limit+' lần). Em liên hệ thầy/cô nếu cần làm lại nhé!');
     localStorage.setItem('eq_ctatt_'+ct.code+'_'+nameKey, used+1);
     if (ct.mode==='homework') renderHomeworkPlay(ct, nick, used, getGAv()); else renderContestPlay(ct, nick, used, getGAv());
   };
@@ -1438,11 +1579,14 @@ function renderHomeworkPlay(ct, nickname, attemptsBefore, avatar, saved){
     const score = Math.round(correctCount*perQ*100)/100;
     const res = { name: nickname, avatar: avatar||'🙂', nameKey, className: ct.className||'', score, maxScore: ct.totalPoints||100, correctCount, total: qs.length, cheatCount, attempt: (attemptsBefore||0)+1, startedAt, finishedAt: Date.now(), durationMs: Date.now()-startedAt, answers, mode:'homework' };
     await contestSubmitResult(ct.code, res);
+    let rankHtml='';
+    if(ct.showRanking){ try{ const rk=await contestHomeworkRank(ct.code,res); rankHtml=`<p class="big">🏅 Xếp hạng của em: hạng ${rk.rank} / ${rk.total}</p><p class="small">Xếp hạng tính theo điểm từ cao xuống thấp; cùng điểm thì thời gian làm bài ngắn hơn xếp trước. Em chỉ thấy hạng của mình, không thấy điểm của bạn khác.</p>`; }catch{ rankHtml='<p class="small">Chưa tính được xếp hạng lúc này; kết quả của em đã được gửi cho thầy/cô.</p>'; } }
     app.innerHTML = `<div class="card center"${ctBgStyle(ct)}><h1>${auto?'⏰ Hết giờ — bài đã tự nộp!':'🎉 Đã nộp bài!'}</h1>
     <p class="big">Điểm của em: ${score} / ${ct.totalPoints||100}</p>
     <p>Số câu đúng: <b>${correctCount}/${qs.length}</b> (mỗi câu đúng ${Math.round(perQ*100)/100} điểm) • Thời gian làm: <b>${fmtDuration(res.durationMs)}</b>${ct.antiCheat?`<br>Số lần rời màn hình: <b>${cheatCount}</b>`:''}</p>
-    <p class="small">Em chỉ xem được điểm của mình thôi nhé. Kết quả đã được gửi cho thầy/cô.</p>
-    <div class="row" style="justify-content:center">${(attemptsBefore||0)+1 < (ct.maxAttempts||1) ? '<button class="btn" id="hwRetry">↻ Làm lại</button>' : ''}<button class="btn green" onclick="location.reload()">Về trang chủ</button></div></div>`;
+    ${rankHtml}
+    <p class="small">${ct.showRanking?'Kết quả đã được gửi cho thầy/cô.':'Em chỉ xem được điểm của mình thôi nhé. Kết quả đã được gửi cho thầy/cô.'}</p>
+    <div class="row" style="justify-content:center">${canRetryAttempt(ct,attemptsBefore) ? '<button class="btn" id="hwRetry">↻ Làm lại</button>' : ''}<button class="btn green" onclick="location.reload()">Về trang chủ</button></div></div>`;
     const rt = $('#hwRetry'); if (rt) rt.onclick = ()=>renderHomeworkPlay(ct, nickname, (attemptsBefore||0)+1, avatar);
   }
   function drawHw(){
@@ -1485,12 +1629,15 @@ function renderHomeworkPlay(ct, nickname, attemptsBefore, avatar, saved){
 async function renderContestStats(code){
   const ct = await contestGet(code); if(!ct){ alert('Không tìm thấy cuộc thi.'); return; }
   const rs = await contestResults(code);
-  const ranked = [...rs].sort((a,b)=>(b.score-a.score)||(a.finishedAt-b.finishedAt));
-  const rankOf = r => ranked.indexOf(r)+1;
-  app.innerHTML = `<div class="card"><h1>📊 Thống kê cuộc thi</h1>
-  <p><b>${esc(ct.title)}</b> • Mã phòng thi <b>${esc(ct.code)}</b>${ct.className?` • Lớp ${esc(ct.className)}`:''}<br><span class="small">Khung giờ: ${fmtDT(ct.startAt)} → ${fmtDT(ct.endAt)} • Đã có ${rs.length} lượt làm bài • Bảng tự xếp hạng theo điểm từ cao xuống thấp, bấm ↕ ở từng cột để sắp xếp lại.</span></p>
-  <table class="sortable"><tr><th>Hạng</th><th>Học sinh</th><th>Ngày giờ làm</th><th>Điểm</th><th>Số câu đúng</th><th>⚠️ Số lần gian lận</th><th>Lần làm thứ</th></tr>
-  ${ranked.map(r=>`<tr><td data-sort="${rankOf(r)}">${rankOf(r)}</td><td>${r.avatar||'🙂'} ${esc(r.name)}</td><td data-sort="${r.finishedAt||0}">${fmtDT(r.finishedAt)}</td><td data-sort="${r.score||0}"><b>${r.score||0}</b>${r.maxScore?(' / '+r.maxScore):''}</td><td data-sort="${r.correctCount||0}">${r.correctCount||0}/${r.total||0}</td><td data-sort="${r.cheatCount||0}">${r.cheatCount||0}</td><td data-sort="${r.attempt||1}">${r.attempt||1}</td></tr>`).join('')||'<tr><td colspan="7">Chưa có học sinh nào làm bài.</td></tr>'}
+  const isHw = ct.mode==='homework';
+  const ranked = [...rs].sort((a,b)=> isHw ? ((b.score-a.score)||(resultDuration(a)-resultDuration(b))||(a.finishedAt-b.finishedAt)) : ((b.score-a.score)||(a.finishedAt-b.finishedAt)));
+  const rankMap = new Map(); let lastRankKey=null,lastRank=0;
+  ranked.forEach((r,ix)=>{ const key=isHw?`${r.score||0}|${resultDuration(r)}`:String(ix); if(key!==lastRankKey){ lastRank=ix+1; lastRankKey=key; } rankMap.set(r,lastRank); });
+  const rankOf = r => rankMap.get(r);
+  app.innerHTML = `<div class="card"><h1>📊 ${isHw?'Thống kê bài tập':'Thống kê cuộc thi'}</h1>
+  <p><b>${esc(ct.title)}</b> • Mã phòng thi <b>${esc(ct.code)}</b>${ct.className?` • Lớp ${esc(ct.className)}`:''}<br><span class="small">Khung giờ: ${fmtDT(ct.startAt)} → ${fmtDT(ct.endAt)} • Đã có ${rs.length} lượt làm bài • ${isHw?'Bảng tự xếp hạng theo điểm từ cao xuống thấp; cùng điểm thì thời gian làm bài ngắn hơn xếp trước.':'Bảng tự xếp hạng theo điểm từ cao xuống thấp.'} Bấm ↕ ở từng cột để sắp xếp lại.</span></p>
+  <table class="sortable"><tr><th>Hạng</th><th>Học sinh</th><th>Ngày giờ làm</th><th>Điểm</th><th>Thời gian làm</th><th>Số câu đúng</th><th>⚠️ Số lần gian lận</th><th>Lần làm thứ</th></tr>
+  ${ranked.map(r=>`<tr><td data-sort="${rankOf(r)}">${rankOf(r)}</td><td>${r.avatar||'🙂'} ${esc(r.name)}</td><td data-sort="${r.finishedAt||0}">${fmtDT(r.finishedAt)}</td><td data-sort="${r.score||0}"><b>${r.score||0}</b>${r.maxScore?(' / '+r.maxScore):''}</td><td data-sort="${resultDuration(r)}">${fmtDuration(resultDuration(r))}</td><td data-sort="${r.correctCount||0}">${r.correctCount||0}/${r.total||0}</td><td data-sort="${r.cheatCount||0}">${r.cheatCount||0}</td><td data-sort="${r.attempt||1}">${r.attempt||1}</td></tr>`).join('')||'<tr><td colspan="8">Chưa có học sinh nào làm bài.</td></tr>'}
   </table>
   <button class="btn" onclick="document.querySelector('[data-nav=contests]').click()">← Quay lại danh sách cuộc thi</button></div>`;
   enableSorting(app);
@@ -1520,21 +1667,23 @@ async function renderReports(){
 async function renderContestEdit(code){
   const ct = await contestGet(code); if(!ct){ alert('Không tìm thấy cuộc thi.'); return; }
   const toLocal = ts => new Date(ts - new Date().getTimezoneOffset()*60000).toISOString().slice(0,16);
-  app.innerHTML=`<div class="card"><h1>✏️ Sửa cuộc thi</h1>
+  app.innerHTML=`<div class="card"><h1>✏️ ${ct.mode==='homework'?'Sửa bài tập':'Sửa cuộc thi'}</h1>
   <p><b>${esc(ct.title)}</b> • Mã phòng thi <b>${esc(ct.code)}</b></p>
   <label class="small">Giờ bắt đầu <input id="ceStart" type="datetime-local" value="${toLocal(ct.startAt)}"></label>
   <label class="small">Giờ kết thúc <input id="ceEnd" type="datetime-local" value="${toLocal(ct.endAt)}"></label>
   <label class="small">Mật mã phòng thi (để trống nếu không dùng) <input id="cePass" value="${esc(ct.password||'')}"></label>
-  <div class="row"><label class="small">Số lần làm lại tối đa <input id="ceAttempts" type="number" value="${ct.maxAttempts||1}" min="1" max="10" style="width:90px"></label>
+  <div class="row"><label class="small">${ct.mode==='homework'?'Số lần làm tối đa (0 = không giới hạn)':'Số lần làm lại tối đa'} <input id="ceAttempts" type="number" value="${attemptLimitOf(ct)}" min="${ct.mode==='homework'?0:1}" max="10" style="width:90px"></label>
   <label class="small">Số câu mỗi lần thi (0 = tất cả) <input id="ceNumQ" type="number" value="${ct.numQuestions||0}" min="0" max="100" style="width:90px"></label></div>
-  <label class="small" style="display:block"><input type="checkbox" id="ceAnti" ${ct.antiCheat?'checked':''} style="width:auto"> ⚠️ Bật chống gian lận (chuyển tab, thu nhỏ cửa sổ, rời màn hình khi đang làm: điểm câu đó còn 50%)</label>
-  <label class="small" style="display:block"><input type="checkbox" id="ceShow" ${ct.showLeaderboard?'checked':''} style="width:auto"> 🏆 Cho học sinh xem bảng xếp hạng đầy đủ sau khi nộp bài</label>
-  ${ct.mode==='homework'?`<div class="row"><label class="small">Tổng thời gian làm bài (phút) <input id="ceHwMinutes" type="number" value="${ct.totalMinutes||45}" min="1" max="600" style="width:110px"></label><label class="small">Tổng điểm của bài <input id="ceHwPoints" type="number" value="${ct.totalPoints||100}" min="1" max="10000" style="width:110px"></label></div><p class="small">📚 Đây là cuộc thi dạng <b>bài tập</b>: đúng có điểm (tổng điểm ÷ số câu), sai 0 điểm; học sinh chỉ xem được điểm của mình.</p>`:''}
+  <label class="small" style="display:block"><input type="checkbox" id="ceAnti" ${ct.antiCheat?'checked':''} style="width:auto"> ${ct.mode==='homework'?'⚠️ Bật chống gian lận (ghi số lần học sinh rời màn hình vào thống kê)':'⚠️ Bật chống gian lận (chuyển tab, thu nhỏ cửa sổ, rời màn hình khi đang làm: điểm câu đó còn 50%)'}</label>
+  <label class="small" style="display:block"><input type="checkbox" id="ceShow" ${(ct.mode==='homework'?ct.showRanking:ct.showLeaderboard)?'checked':''} style="width:auto"> ${ct.mode==='homework'?'🏅 Cho học sinh xem xếp hạng của mình sau khi nộp bài (chỉ thấy hạng của mình)':'🏆 Cho học sinh xem bảng xếp hạng đầy đủ sau khi nộp bài'}</label>
+  ${ct.mode==='homework'?`<div class="row"><label class="small">Tổng thời gian làm bài (phút) <input id="ceHwMinutes" type="number" value="${ct.totalMinutes||45}" min="1" max="600" style="width:110px"></label><label class="small">Tổng điểm của bài <input id="ceHwPoints" type="number" value="${ct.totalPoints||100}" min="1" max="10000" style="width:110px"></label></div><p class="small">📚 Đây là cuộc thi dạng <b>bài tập</b>: đúng có điểm (tổng điểm ÷ số câu), sai 0 điểm; học sinh chỉ xem được điểm của mình, và thấy hạng của mình nếu bật mục xem xếp hạng.</p>`:''}
   <div class="row"><button class="btn green" id="ceSave">💾 Lưu thay đổi</button><button class="btn light" id="ceBack">← Quay lại Báo cáo</button></div></div>`;
   $('#ceBack').onclick=()=>renderReports();
   $('#ceSave').onclick=async()=>{ const startAt=new Date($('#ceStart').value).getTime(), endAt=new Date($('#ceEnd').value).getTime();
     if(!startAt||!endAt||endAt<=startAt) return alert('Khung giờ thi chưa hợp lệ: giờ kết thúc phải sau giờ bắt đầu.');
-    await contestPatch(code,{ startAt, endAt, password: $('#cePass').value.trim(), maxAttempts: Math.max(1,Math.min(10,+$('#ceAttempts').value||1)), numQuestions: Math.max(0,+$('#ceNumQ').value||0), antiCheat: $('#ceAnti').checked, showLeaderboard: $('#ceShow').checked, ...(document.getElementById('ceHwMinutes')? { totalMinutes: Math.max(1,+$('#ceHwMinutes').value||45), totalPoints: Math.max(1,+$('#ceHwPoints').value||100) } : {}) });
+    const attempts = ct.mode==='homework' ? parseHomeworkAttempts($('#ceAttempts').value) : Math.max(1,Math.min(10,+$('#ceAttempts').value||1));
+    if(attempts===null) return alert('Số lần làm tối đa chưa hợp lệ: nhập 0 để không giới hạn, hoặc nhập số từ 1 đến 10.');
+    await contestPatch(code,{ startAt, endAt, password: $('#cePass').value.trim(), maxAttempts: attempts, numQuestions: Math.max(0,+$('#ceNumQ').value||0), antiCheat: $('#ceAnti').checked, ...(ct.mode==='homework' ? { showRanking: $('#ceShow').checked, showLeaderboard: false } : { showLeaderboard: $('#ceShow').checked }), ...(document.getElementById('ceHwMinutes')? { totalMinutes: Math.max(1,+$('#ceHwMinutes').value||45), totalPoints: Math.max(1,+$('#ceHwPoints').value||100) } : {}) });
     alert('Đã lưu thay đổi cuộc thi!'); renderReports(); };
 }
 const leaderboard=(ps,m)=>`<h2>🏆 Bảng xếp hạng</h2><table class="sortable"><tr><th>Hạng</th><th>Người chơi</th><th>Điểm</th></tr>${ps.slice(0,10).map((p,i)=>`<tr ${m&&p.id===m?'style="background:#fff3cd;font-weight:800"':''}><td data-sort="${i+1}">${i+1}</td><td>${p.avatar||'🙂'} ${esc(p.nickname)} ${p.streak>=3?'🔥':''}</td><td data-sort="${p.score||0}">${p.score||0} điểm</td></tr>`).join('')}</table>`;
