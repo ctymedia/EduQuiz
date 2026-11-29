@@ -408,6 +408,16 @@ async function checkQuizLimits(newQuestionsCount, excludeId){
 
 const AVATARS = ['🦊','🐼','🦄','🐶','🐱','🦁','🐸','🐵','🦉','🐙','🦖','🐳','🍕','🚀','⭐','🎧','🌈','⚽'];
 const shuffleArr = a => { const x=[...a]; for(let i=x.length-1;i>0;i--){ const j=Math.floor(Math.random()*(i+1)); [x[i],x[j]]=[x[j],x[i]]; } return x; };
+function pickHomeworkQuestions(ct){
+  const all = Array.isArray(ct?.questions) ? ct.questions : [];
+  const wanted = ct?.numQuestions>0 ? Math.min(ct.numQuestions, all.length) : all.length;
+  return shuffleArr(all).slice(0,wanted).map(q=>{
+    const base = q.type==='tf' ? (Array.isArray(q.answers)&&q.answers.length ? q.answers : ['Đúng','Sai']) : q.answers;
+    if (!Array.isArray(base) || base.length<2) return q;
+    const idxs = shuffleArr(base.map((_,j)=>j));
+    return {...q, answers: idxs.map(j=>base[j]), correct: idxs.indexOf(q.correct)};
+  });
+}
 function avatarPickerHtml(id){ return `<div class="row" id="${id}" style="justify-content:center;gap:6px">${AVATARS.map((a,i)=>`<button type="button" class="btn ${i===0?'':'light'}" data-av="${a}" style="font-size:26px;padding:6px 10px">${a}</button>`).join('')}</div>`; }
 function wireAvatarPicker(id){ let sel = AVATARS[0]; const box = document.getElementById(id); if(!box) return ()=>sel;
   box.querySelectorAll('[data-av]').forEach(b=>b.onclick=()=>{ sel=b.dataset.av; box.querySelectorAll('[data-av]').forEach(x=>x.classList.add('light')); b.classList.remove('light'); });
@@ -1357,12 +1367,12 @@ async function renderHomework(){
   <label class="small grow">Tổng điểm của cả bài (điểm) <input id="hwPoints" type="number" value="100" min="1" max="10000" style="width:110px"></label>
   <label class="small">Số lần làm tối đa (0 = không giới hạn) <input id="hwAttempts" type="number" value="1" min="0" max="10" style="width:90px"></label></div>
   <div class="row"><label class="small grow">Mật mã phòng (không bắt buộc) <input id="hwPass" placeholder="Để trống nếu không đặt mật mã"></label>
-  <label class="small">Số câu mỗi lần làm (0 = tất cả) <input id="hwNumQ" type="number" value="0" min="0" max="100" style="width:90px"></label></div>
+  <label class="small">Số câu mỗi lần làm (0 = tất cả; ít hơn tổng số câu thì hệ thống chọn ngẫu nhiên) <input id="hwNumQ" type="number" value="0" min="0" max="100" style="width:90px"></label></div>
   ${can('customCode')?`<div class="row"><label class="small grow">Mã phòng tự đặt (không bắt buộc) <input id="hwCode" placeholder="Để trống = hệ thống tự tạo mã 6 số; tự đặt: 4–10 ký tự chữ/số, ví dụ LOP5A1" maxlength="10" style="text-transform:uppercase"></label></div>`:''}
   <label class="small" style="display:block"><input type="checkbox" id="hwAnti" checked style="width:auto"> ⚠️ Bật chống gian lận (ghi số lần học sinh rời màn hình vào thống kê)</label>
   <label class="small" style="display:block"><input type="checkbox" id="hwShowRank" style="width:auto"> 🏅 Cho học sinh xem xếp hạng của mình sau khi nộp bài (xếp theo điểm, rồi tổng thời gian làm bài; học sinh chỉ thấy hạng của mình)</label>
   <button class="btn green" id="hwCreate">📚 Tạo bài tập</button>
-  <p class="small">Chế độ bài tập: mỗi câu đúng được <b>tổng điểm ÷ số câu</b> điểm, sai 0 điểm; không tính giờ từng câu — chỉ tính <b>tổng thời gian</b> của cả bài. Học sinh làm theo danh sách câu hỏi bên phải màn hình, nộp bài xong <b>chỉ xem được điểm của mình</b> (và hạng của mình nếu thầy/cô bật mục xem xếp hạng). Học sinh vào bằng <b>mã phòng 6 số</b> tại Trang chủ hoặc quét QR / bấm liên kết ở mỗi bài tập bên dưới.</p></div>
+  <p class="small">Chế độ bài tập: mỗi câu đúng được <b>tổng điểm ÷ số câu</b> điểm, sai 0 điểm; không tính giờ từng câu — chỉ tính <b>tổng thời gian</b> của cả bài. Nếu số câu mỗi lần làm ít hơn tổng số câu của bộ đề, hệ thống chọn ngẫu nhiên đủ số câu đó; mỗi lần làm, thứ tự câu hỏi và phương án trả lời đều được xáo trộn. Học sinh làm theo danh sách câu hỏi bên phải màn hình, nộp bài xong <b>chỉ xem được điểm của mình</b> (và hạng của mình nếu thầy/cô bật mục xem xếp hạng). Học sinh vào bằng <b>mã phòng 6 số</b> tại Trang chủ hoặc quét QR / bấm liên kết ở mỗi bài tập bên dưới.</p></div>
   <div class="card"><h2>Bài tập của tôi (${mine.length})</h2>
   ${mine.length? mine.map(c=>`<div class="card" style="background:#fafafa"><div class="row"><div class="grow"><b>${esc(c.title)}</b> ${statusOf(c)}<br><span class="small">Mã phòng: <b style="font-size:18px">${esc(c.code)}</b> • ${esc(c.className||'Không chọn lớp')} • ${c.questions?.length||0} câu • ⏱️ ${c.totalMinutes||45} phút • Tổng ${c.totalPoints||100} điểm • ${attemptsLeftText(c)}${c.showRanking?' • HS xem được hạng':''}${c.numQuestions>0?` • Mỗi lần làm ${c.numQuestions} câu ngẫu nhiên`:''}<br>Từ ${fmtDT(c.startAt)} đến ${fmtDT(c.endAt)}${c.password?' • Có mật mã':''}</span></div>
   <button class="btn light" data-hwshare="${c.code}">📱 QR / Liên kết</button><button class="btn light" data-hwedit="${c.code}">✏️ Sửa</button><button class="btn" data-hwstats="${c.code}">📊 Thống kê</button>${c.closed?'':`<button class="btn gray" data-hwclose="${c.code}">🔒 Đóng</button>`}<button class="btn red" data-hwdel="${c.code}">Xóa</button></div>
@@ -1408,7 +1418,7 @@ async function renderHomeworkEdit(code){
   <label class="small grow">Tổng điểm của cả bài (điểm) <input id="hwePoints" type="number" value="${ct.totalPoints||100}" min="1" max="10000" style="width:110px"></label>
   <label class="small">Số lần làm tối đa (0 = không giới hạn) <input id="hweAttempts" type="number" value="${attemptLimitOf(ct)}" min="0" max="10" style="width:90px"></label></div>
   <div class="row"><label class="small grow">Mật mã phòng (không bắt buộc) <input id="hwePass" value="${esc(ct.password||'')}" placeholder="Để trống nếu không đặt mật mã"></label>
-  <label class="small">Số câu mỗi lần làm (0 = tất cả) <input id="hweNumQ" type="number" value="${ct.numQuestions||0}" min="0" max="100" style="width:90px"></label></div>
+  <label class="small">Số câu mỗi lần làm (0 = tất cả; ít hơn tổng số câu thì hệ thống chọn ngẫu nhiên) <input id="hweNumQ" type="number" value="${ct.numQuestions||0}" min="0" max="100" style="width:90px"></label></div>
   <label class="small" style="display:block"><input type="checkbox" id="hweAnti" ${ct.antiCheat?'checked':''} style="width:auto"> ⚠️ Bật chống gian lận (ghi số lần học sinh rời màn hình vào thống kê)</label>
   <label class="small" style="display:block"><input type="checkbox" id="hweShowRank" ${ct.showRanking?'checked':''} style="width:auto"> 🏅 Cho học sinh xem xếp hạng của mình sau khi nộp bài (xếp theo điểm, rồi tổng thời gian làm bài; học sinh chỉ thấy hạng của mình)</label>
   ${ct.closed?'<label class="small" style="display:block"><input type="checkbox" id="hweReopen" style="width:auto"> 🔓 Mở lại bài tập sau khi lưu (bài đang đóng)</label>':''}
@@ -1485,7 +1495,7 @@ async function renderContestGate(code, nickname){
   if (classIds.length){ try{ const allC = await store.listClasses(); gateClasses = allC.filter(c=>classIds.includes(c.id)); }catch{} }
   const rosterMode = gateClasses.length>0;
   app.innerHTML = `<div class="card join"${ctBgStyle(ct)}><h1>🏆 ${esc(ct.title)}</h1>
-  <p class="small">${ct.className?`Lớp: <b>${esc(ct.className)}</b> • `:''}${ct.numQuestions>0?`Thi ${ct.numQuestions} câu (chọn ngẫu nhiên từ ${ct.questions.length} câu của bộ đề)`:ct.questions.length+' câu hỏi'} • ${attemptLimitOf(ct)===0?'Mỗi em được làm <b>không giới hạn số lần</b>':'Mỗi em được làm tối đa <b>'+attemptLimitOf(ct)+' lần</b>'}${ct.mode==='homework'?`<br>📚 <b>Chế độ bài tập:</b> tổng thời gian làm bài <b>${ct.totalMinutes||45} phút</b> • Tổng điểm <b>${ct.totalPoints||100}</b> (đúng mỗi câu được tổng điểm ÷ số câu, sai 0 điểm)${ct.showRanking?' • Nộp bài xong em xem được xếp hạng của mình':''}`:''}<br>Khung giờ thi: từ <b>${fmtDT(ct.startAt)}</b> đến <b>${fmtDT(ct.endAt)}</b></p>
+  <p class="small">${ct.className?`Lớp: <b>${esc(ct.className)}</b> • `:''}${ct.mode==='homework' ? (ct.numQuestions>0?`Làm ${ct.numQuestions} câu (chọn ngẫu nhiên từ ${ct.questions.length} câu của bộ đề; thứ tự câu và đáp án xáo trộn mỗi lần làm)`:ct.questions.length+' câu hỏi (thứ tự câu và đáp án xáo trộn mỗi lần làm)') : (ct.numQuestions>0?`Thi ${ct.numQuestions} câu (chọn ngẫu nhiên từ ${ct.questions.length} câu của bộ đề)`:ct.questions.length+' câu hỏi')} • ${attemptLimitOf(ct)===0?'Mỗi em được làm <b>không giới hạn số lần</b>':'Mỗi em được làm tối đa <b>'+attemptLimitOf(ct)+' lần</b>'}${ct.mode==='homework'?`<br>📚 <b>Chế độ bài tập:</b> tổng thời gian làm bài <b>${ct.totalMinutes||45} phút</b> • Tổng điểm <b>${ct.totalPoints||100}</b> (đúng mỗi câu được tổng điểm ÷ số câu, sai 0 điểm)${ct.showRanking?' • Nộp bài xong em xem được xếp hạng của mình':''}`:''}<br>Khung giờ thi: từ <b>${fmtDT(ct.startAt)}</b> đến <b>${fmtDT(ct.endAt)}</b></p>
   <div id="ctResume"></div>
   ${open? `${rosterMode? `<label class="small" style="text-align:left;display:block"><b>Chọn lớp của em:</b></label><select id="gClass">${gateClasses.map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select>
   <label class="small" style="text-align:left;display:block"><b>Chọn tên của em trong danh sách lớp:</b></label><select id="gName"></select>` : `<input id="gNick" placeholder="Họ tên của em" value="${esc(nickname||'')}">`}
@@ -1607,11 +1617,7 @@ function renderHomeworkPlay(ct, nickname, attemptsBefore, avatar, saved){
   stopListen();
   let qs, picks, cur, startedAt, cheatCount;
   if (saved?.qs?.length && saved.hw){ qs = saved.qs; picks = Array.isArray(saved.picks)? [...saved.picks] : qs.map(()=>-1); cur = Math.min(saved.cur||0, qs.length-1); startedAt = saved.startedAt||Date.now(); cheatCount = saved.cheatCount||0; }
-  else { const pool = shuffleArr(ct.questions).slice(0, ct.numQuestions>0 ? Math.min(ct.numQuestions, ct.questions.length) : ct.questions.length);
-    qs = pool.map(q=>{ if (q.type==='tf' || !Array.isArray(q.answers) || q.answers.length<2) return q;
-      const idxs = shuffleArr(q.answers.map((_,j)=>j));
-      return {...q, answers: idxs.map(j=>q.answers[j]), correct: idxs.indexOf(q.correct)}; });
-    picks = qs.map(()=>-1); cur = 0; startedAt = Date.now(); cheatCount = 0; }
+  else { qs = pickHomeworkQuestions(ct); picks = qs.map(()=>-1); cur = 0; startedAt = Date.now(); cheatCount = 0; }
   const nameKey = nickname.trim().toLowerCase();
   const totalSec = Math.max(1,(ct.totalMinutes||45))*60;
   const perQ = (ct.totalPoints||100) / Math.max(1,qs.length);
@@ -1642,7 +1648,7 @@ function renderHomeworkPlay(ct, nickname, attemptsBefore, avatar, saved){
   }
   function drawHw(){
     saveProg();
-    const q = qs[cur], list = q.type==='tf' ? ['Đúng','Sai'] : q.answers;
+    const q = qs[cur], list = Array.isArray(q.answers)&&q.answers.length ? q.answers : (q.type==='tf' ? ['Đúng','Sai'] : []);
     const answeredN = picks.filter(x=>x>=0).length;
     const remain = Math.max(0, totalSec - Math.floor((Date.now()-startedAt)/1000));
     app.innerHTML = `<div class="card"${ctBgStyle(ct)}><div class="row"><span class="tag">📚 Bài tập: ${esc(ct.title)}</span><span class="tag" id="hwLeft">⏱️ Còn ${Math.floor(remain/60)}:${String(remain%60).padStart(2,'0')}</span><span class="tag">Đã làm ${answeredN}/${qs.length} câu</span></div>
@@ -1727,7 +1733,7 @@ async function renderContestEdit(code){
   <label class="small">Giờ kết thúc <input id="ceEnd" type="datetime-local" value="${toLocal(ct.endAt)}"></label>
   <label class="small">Mật mã phòng thi (để trống nếu không dùng) <input id="cePass" value="${esc(ct.password||'')}"></label>
   <div class="row"><label class="small">${ct.mode==='homework'?'Số lần làm tối đa (0 = không giới hạn)':'Số lần làm lại tối đa'} <input id="ceAttempts" type="number" value="${attemptLimitOf(ct)}" min="${ct.mode==='homework'?0:1}" max="10" style="width:90px"></label>
-  <label class="small">Số câu mỗi lần thi (0 = tất cả) <input id="ceNumQ" type="number" value="${ct.numQuestions||0}" min="0" max="100" style="width:90px"></label></div>
+  <label class="small">${ct.mode==='homework'?'Số câu mỗi lần làm (0 = tất cả; ít hơn tổng số câu thì hệ thống chọn ngẫu nhiên)':'Số câu mỗi lần thi (0 = tất cả)'} <input id="ceNumQ" type="number" value="${ct.numQuestions||0}" min="0" max="100" style="width:90px"></label></div>
   <label class="small" style="display:block"><input type="checkbox" id="ceAnti" ${ct.antiCheat?'checked':''} style="width:auto"> ${ct.mode==='homework'?'⚠️ Bật chống gian lận (ghi số lần học sinh rời màn hình vào thống kê)':'⚠️ Bật chống gian lận (chuyển tab, thu nhỏ cửa sổ, rời màn hình khi đang làm: điểm câu đó còn 50%)'}</label>
   <label class="small" style="display:block"><input type="checkbox" id="ceShow" ${(ct.mode==='homework'?ct.showRanking:ct.showLeaderboard)?'checked':''} style="width:auto"> ${ct.mode==='homework'?'🏅 Cho học sinh xem xếp hạng của mình sau khi nộp bài (chỉ thấy hạng của mình)':'🏆 Cho học sinh xem bảng xếp hạng đầy đủ sau khi nộp bài'}</label>
   ${ct.mode==='homework'?`<div class="row"><label class="small">Tổng thời gian làm bài (phút) <input id="ceHwMinutes" type="number" value="${ct.totalMinutes||45}" min="1" max="600" style="width:110px"></label><label class="small">Tổng điểm của bài <input id="ceHwPoints" type="number" value="${ct.totalPoints||100}" min="1" max="10000" style="width:110px"></label></div><p class="small">📚 Đây là cuộc thi dạng <b>bài tập</b>: đúng có điểm (tổng điểm ÷ số câu), sai 0 điểm; học sinh chỉ xem được điểm của mình, và thấy hạng của mình nếu bật mục xem xếp hạng.</p>`:''}
