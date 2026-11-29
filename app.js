@@ -825,12 +825,45 @@ async function extractFileForAI(file){
   return { parts:[], note:'' };
 }
 
+function repairAIJson(text){
+  let out='', inStr=false;
+  for(let i=0;i<text.length;i++){
+    const ch=text[i];
+    if(!inStr){
+      if(ch===','){ let j=i+1; while(j<text.length && /\s/.test(text[j])) j++; if(text[j]===']'||text[j]==='}') continue; }
+      out+=ch; if(ch==='"') inStr=true; continue;
+    }
+    if(ch==='"'){ out+=ch; inStr=false; continue; }
+    if(ch==='\\'){
+      const next=text[i+1]||'';
+      if(next==='"'||next==='\\'||next==='/'){ out+=ch+next; i++; continue; }
+      if(next==='u' && /^[0-9a-fA-F]{4}$/.test(text.slice(i+2,i+6))){ out+=text.slice(i,i+6); i+=5; continue; }
+      if(/^[A-Za-z]{2,}/.test(text.slice(i+1))){ out+='\\\\'; continue; }
+      if('bfnrt'.includes(next)){ out+=ch+next; i++; continue; }
+      out+='\\\\'; continue;
+    }
+    const code=ch.charCodeAt(0);
+    if(code<0x20){ out+= ch==='\n'?'\\n':ch==='\r'?'\\r':ch==='\t'?'\\t':'\\u'+code.toString(16).padStart(4,'0'); continue; }
+    out+=ch;
+  }
+  return out;
+}
 function parseAIJson(raw){
   const text=String(raw||'').replace(/```json|```/g,'').trim();
-  try{ return JSON.parse(text); }catch{}
+  const candidates=[text];
   const start=text.indexOf('{'), end=text.lastIndexOf('}');
-  if(start>=0&&end>start) return JSON.parse(text.slice(start,end+1));
-  throw new Error('AI trả về không đúng định dạng JSON.');
+  if(start>=0&&end>start) candidates.push(text.slice(start,end+1));
+  for(const c of candidates){ try{ return JSON.parse(c); }catch{} }
+  for(const c of candidates){ try{ return JSON.parse(repairAIJson(c)); }catch{} }
+  throw new Error('AI trả về không đúng định dạng JSON. Thầy/cô bấm tạo lại nhé!');
+}
+async function generateAIJson(parts, ownKey, ctl){
+  let lastErr=null;
+  for(let attempt=0; attempt<2; attempt++){
+    const raw=await generateWithRotation(parts, ownKey, ctl);
+    try{ return parseAIJson(raw); }catch(e){ lastErr=e; }
+  }
+  throw lastErr || new Error('AI trả về không đúng định dạng JSON. Thầy/cô bấm tạo lại nhé!');
 }
 const aiNormText = s => String(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
 function aiNumericValue(s){
@@ -873,9 +906,8 @@ async function verifyAIQuestions(qs,topic,extraParts,ownKey,ctl){
   for(let start=0;start<qs.length;start+=chunkSize){
     const chunk=qs.slice(start,start+chunkSize);
     const payload=chunk.map((q,i)=>({index:start+i,text:q.text,answers:q.answers}));
-    const prompt='Bạn là giáo viên kiểm chứng đề trắc nghiệm. Chủ đề: "'+topic+'". Hãy TỰ GIẢI từng câu dưới đây một cách độc lập, không đoán theo vị trí phương án. Với câu Toán, hãy tính toán cẩn thận từng bước và đối chiếu kết quả với từng phương án; chú ý các phương án tương đương nhau (ví dụ 1/2 và 0,5).'+grounding+' Chỉ trả về JSON thuần dạng {"checks":[{"index":0,"answer":0,"confidence":"high","solution":"lời giải ngắn gọn","issue":""}]}. answer là vị trí đáp án đúng từ 0 đến 3. Nếu câu mơ hồ, không có đáp án đúng, hoặc có hơn một đáp án đúng, đặt answer=-1 và ghi lý do vào issue. Dữ liệu câu hỏi: '+JSON.stringify(payload);
-    const raw=await generateWithRotation([{text:prompt},...extraParts],ownKey,ctl);
-    const parsed=parseAIJson(raw); const list=Array.isArray(parsed)?parsed:(parsed.checks||[]);
+    const prompt='Bạn là giáo viên kiểm chứng đề trắc nghiệm. Chủ đề: "'+topic+'". Hãy TỰ GIẢI từng câu dưới đây một cách độc lập, không đoán theo vị trí phương án. Với câu Toán, hãy tính toán cẩn thận từng bước và đối chiếu kết quả với từng phương án; chú ý các phương án tương đương nhau (ví dụ 1/2 và 0,5).'+grounding+' Chỉ trả về JSON thuần dạng {"checks":[{"index":0,"answer":0,"confidence":"high","solution":"lời giải ngắn gọn","issue":""}]}. Mọi dấu gạch chéo ngược trong công thức phải được thoát đúng chuẩn JSON. answer là vị trí đáp án đúng từ 0 đến 3. Nếu câu mơ hồ, không có đáp án đúng, hoặc có hơn một đáp án đúng, đặt answer=-1 và ghi lý do vào issue. Dữ liệu câu hỏi: '+JSON.stringify(payload);
+    const parsed=await generateAIJson([{text:prompt},...extraParts],ownKey,ctl); const list=Array.isArray(parsed)?parsed:(parsed.checks||[]);
     for(const c of list){ const idx=+c?.index; if(!Number.isInteger(idx)) continue; const ans=+c?.answer; checks.set(idx,{answer:Number.isInteger(ans)?ans:-1,confidence:String(c?.confidence||'').toLowerCase(),solution:String(c?.solution||''),issue:String(c?.issue||'')}); }
   }
   return checks;
@@ -938,10 +970,9 @@ function renderAI(){
         const prompt=`Hãy tạo đúng ${need} câu hỏi trắc nghiệm 4 phương án bằng TIẾNG VIỆT về chủ đề: "${topic}". Mức độ: ${$('#aiLevel').value}.
 ${docGrounding}Mỗi câu có đúng 1 đáp án đúng và 3 phương án sai hợp lý nhưng không tương đương đáp án đúng. Được dùng công thức dạng $...$ (LaTeX) và công thức hóa học khi cần.
 Trước khi chốt đáp án, hãy tự giải từng câu: với câu Toán phải tính toán cẩn thận, kiểm tra kết quả tính được khớp đúng một phương án; không để hai phương án tương đương nhau (ví dụ 1/2 và 0,5).
-Chỉ trả về JSON thuần (không markdown) dạng: {"questions":[{"text":"...","answers":["...","...","...","..."],"correct":0,"solution":"lời giải hoặc lý do ngắn gọn chứng minh đáp án"}]}
+Chỉ trả về JSON thuần (không markdown) dạng: {"questions":[{"text":"...","answers":["...","...","...","..."],"correct":0,"solution":"lời giải hoặc lý do ngắn gọn chứng minh đáp án"}]}. Mọi dấu gạch chéo ngược trong công thức LaTeX phải được thoát đúng chuẩn JSON (viết hai dấu gạch chéo ngược thay cho một dấu, ví dụ $\\\\frac{1}{2}$).
 correct là vị trí đáp án đúng từ 0 đến 3, hãy xáo trộn vị trí đáp án đúng giữa các câu.${avoid}`;
-        const raw = await generateWithRotation([{text:prompt}, ...extra.parts], ownKey, ctl);
-        return parseAIJson(raw);
+        return generateAIJson([{text:prompt}, ...extra.parts], ownKey, ctl);
       };
       let candidates=[]; const seenAI=new Set();
       for(let round=0; round<4 && candidates.length<count; round++){
