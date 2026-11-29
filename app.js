@@ -9,15 +9,15 @@ const ADMIN_EMAILS = ['ctymedialab@gmail.com'];
 const FEATURES = [
   ['library','Thư viện của tôi'], ['create','Tạo bộ câu hỏi'], ['host','Tổ chức chơi trực tiếp'],
   ['practice','Tự luyện tập'], ['reports','Báo cáo'], ['upload','Tải file đề (docx)'],
-  ['ai','Tạo đề bằng AI'], ['classes','Lớp học'], ['systemKeys','Dùng API key hệ thống'], ['branding','Ảnh bìa & ảnh nền cuộc thi'], ['avatar','Đổi avatar']
+  ['ai','Tạo đề bằng AI'], ['classes','Lớp học'], ['systemKeys','Dùng API key hệ thống'], ['branding','Ảnh bìa & ảnh nền cuộc thi'], ['avatar','Đổi avatar'], ['customCode','Tự đặt mã phòng']
 ];
 const defaultFeatures = () => Object.fromEntries(FEATURES.map(([k])=>[k,true]));
 const PLAN_DEFAULTS = {
-  free:  { name:'Free',  features:{library:1,create:1,host:1,practice:1,reports:0,upload:1,ai:0,classes:1,systemKeys:0,branding:0,avatar:0}, limits:{maxQuizzes:3,  maxQuestions:20,  maxClasses:1,  maxMembersPerClass:30, maxDevices:2} },
-  pro:   { name:'Pro',   features:{library:1,create:1,host:1,practice:1,reports:1,upload:1,ai:1,classes:1,systemKeys:0,branding:1,avatar:1}, limits:{maxQuizzes:20, maxQuestions:50,  maxClasses:5,  maxMembersPerClass:50, maxDevices:2} },
-  ultra: { name:'Ultra', features:{library:1,create:1,host:1,practice:1,reports:1,upload:1,ai:1,classes:1,systemKeys:1,branding:1,avatar:1}, limits:{maxQuizzes:0,  maxQuestions:0,   maxClasses:0,  maxMembersPerClass:0,  maxDevices:0} },
-  admin: { name:'Admin', features:{library:1,create:1,host:1,practice:1,reports:1,upload:1,ai:1,classes:1,systemKeys:1,branding:1,avatar:1}, limits:{maxQuizzes:0,  maxQuestions:0,   maxClasses:0,  maxMembersPerClass:0,  maxDevices:0} },
-  custom:{ name:'Custom',features:{library:1,create:1,host:1,practice:1,reports:0,upload:1,ai:0,classes:1,systemKeys:0,branding:0,avatar:0}, limits:{maxQuizzes:3,  maxQuestions:20,  maxClasses:1,  maxMembersPerClass:30, maxDevices:2} }
+  free:  { name:'Free',  features:{library:1,create:1,host:1,practice:1,reports:0,upload:1,ai:0,classes:1,systemKeys:0,branding:0,avatar:0,customCode:0}, limits:{maxQuizzes:3,  maxQuestions:20,  maxClasses:1,  maxMembersPerClass:30, maxDevices:2} },
+  pro:   { name:'Pro',   features:{library:1,create:1,host:1,practice:1,reports:1,upload:1,ai:1,classes:1,systemKeys:0,branding:1,avatar:1,customCode:1}, limits:{maxQuizzes:20, maxQuestions:50,  maxClasses:5,  maxMembersPerClass:50, maxDevices:2} },
+  ultra: { name:'Ultra', features:{library:1,create:1,host:1,practice:1,reports:1,upload:1,ai:1,classes:1,systemKeys:1,branding:1,avatar:1,customCode:1}, limits:{maxQuizzes:0,  maxQuestions:0,   maxClasses:0,  maxMembersPerClass:0,  maxDevices:0} },
+  admin: { name:'Admin', features:{library:1,create:1,host:1,practice:1,reports:1,upload:1,ai:1,classes:1,systemKeys:1,branding:1,avatar:1,customCode:1}, limits:{maxQuizzes:0,  maxQuestions:0,   maxClasses:0,  maxMembersPerClass:0,  maxDevices:0} },
+  custom:{ name:'Custom',features:{library:1,create:1,host:1,practice:1,reports:0,upload:1,ai:0,classes:1,systemKeys:0,branding:0,avatar:0,customCode:0}, limits:{maxQuizzes:3,  maxQuestions:20,  maxClasses:1,  maxMembersPerClass:30, maxDevices:2} }
 };
 const LIMIT_LABELS = [['maxQuizzes','Số bộ đề tối đa'],['maxQuestions','Số câu tối đa / 1 bộ đề'],['maxClasses','Số lớp được tạo'],['maxMembersPerClass','Số thành viên / 1 lớp'],['maxDevices','Số thiết bị đăng nhập tối đa / 1 tài khoản (mỗi thiết bị có 1 ID riêng, 0 = không giới hạn)']];
 
@@ -93,7 +93,7 @@ function openMathEditor(){
 }
 
 // Gói + quyền hiệu lực: admin = tất cả; còn lại = giao của quyền cá nhân và quyền của gói
-async function loadPlans(){ if (DEMO) return; try{ const s=await F.getDocs(F.collection(db,'plans')); s.docs.forEach(d=>{ if(plans[d.id]) plans[d.id]={...plans[d.id],...d.data()}; }); }catch{} }
+async function loadPlans(){ if (DEMO) return; try{ const s=await F.getDocs(F.collection(db,'plans')); s.docs.forEach(d=>{ if(plans[d.id]){ const data=d.data(); plans[d.id]={...plans[d.id],...data, features:{...plans[d.id].features,...(data.features||{})}, limits:{...plans[d.id].limits,...(data.limits||{})}}; } }); }catch{} }
 const myPlan = () => plans[me?.plan||'free'] || plans.free;
 const can = f => { if(!me) return false; if(me.role==='admin') return true; if(me.features?.[f]===false) return false; const pf=myPlan().features; return !(pf && (pf[f]===0||pf[f]===false)); };
 const limit = k => me?.role==='admin' ? 0 : (myPlan().limits?.[k] ?? 0); // 0 = không giới hạn
@@ -338,7 +338,18 @@ const store = {
     if(DEMO){ const arr=await this.listPlayers(pin); const p=arr.find(x=>x.id===playerId); if(!p||p.cheats?.[qIdx]) return; p.cheats={...(p.cheats||{}),[qIdx]:true}; p.cheatCount=(p.cheatCount||0)+1; localStorage.setItem('eq_players_'+pin,JSON.stringify(arr)); window.dispatchEvent(new Event('eq-change')); return; }
     const ref=F.doc(db,'sessions',pin,'players',playerId); const sn=await F.getDoc(ref); if(!sn.exists()||sn.data().cheats?.[qIdx]) return;
     await F.updateDoc(ref,{ cheatCount:(sn.data().cheatCount||0)+1, [`cheats.${qIdx}`]:true }); },
-  async createSession(quiz){ const pin=String(Math.floor(100000+Math.random()*900000));
+  async createSession(quiz, customPin){
+    let pin='';
+    if (customPin){
+      pin=normalizeRoomCode(customPin); if(!pin) throw new Error('Mã PIN tự đặt gồm 4–10 ký tự chữ hoặc số (ví dụ 123456, LOP5A1), không dấu, không khoảng trắng.');
+      if (await contestGet(pin)) throw new Error('Mã PIN '+pin+' đã được dùng cho một cuộc thi hoặc bài tập. Thầy/cô chọn mã khác nhé!');
+      const old=await this.getSession(pin);
+      if (old && old.status!=='closed' && old.status!=='finished') throw new Error('Mã PIN '+pin+' đang được dùng cho một phòng trực tiếp khác. Thầy/cô chọn mã khác nhé!');
+      if (old) await deleteSessionRoom(pin);
+    } else {
+      for(let i=0;i<12;i++){ const c=String(Math.floor(100000+Math.random()*900000)); if(!(await contestGet(c)) && !(await this.getSession(c))){ pin=c; break; } }
+      if(!pin) pin=String(Math.floor(100000+Math.random()*900000));
+    }
     const data={quizId:quiz.id,title:quiz.title,questions:quiz.questions,status:'lobby',currentQuestion:-1,questionStartedAt:0,createdAt:Date.now(),hostUid:me?.uid||'',cover:quiz.cover||'',coverFade:quiz.coverFade??80,contestBg:quiz.contestBg||'',bgFade:quiz.bgFade??85};
     if(DEMO){ localStorage.setItem('eq_session_'+pin,JSON.stringify(data)); localStorage.setItem('eq_players_'+pin,'[]'); }
     else await F.setDoc(F.doc(db,'sessions',pin),{...data,createdAt:F.serverTimestamp()}); return pin; },
@@ -404,10 +415,18 @@ function wireAvatarPicker(id){ let sel = AVATARS[0]; const box = document.getEle
 // ---------- Vào phòng bằng liên kết / mã QR (không cần nhập mã) ----------
 // Liên kết vào phòng có dạng: <địa chỉ trang>?code=123456 — mở liên kết hoặc quét mã QR là vào thẳng màn hình nhập biệt danh/avatar.
 function roomLink(code){ return location.origin + location.pathname + '?code=' + encodeURIComponent(code); }
+function normalizeRoomCode(text){ const t=String(text||'').trim().toUpperCase().replace(/\s+/g,''); return /^[A-Z0-9]{4,10}$/.test(t)?t:''; }
 function extractRoomCode(text){
   const t = String(text||'').trim(); if(!t) return '';
-  const m = t.match(/[?&#](?:code|pin|room)=(\d{6})\b/) || t.match(/\b(\d{6})\b/);
-  return m ? m[1] : '';
+  const m = t.match(/[?&#](?:code|pin|room)=([A-Za-z0-9]{4,10})\b/); if (m) return m[1].toUpperCase();
+  const whole = normalizeRoomCode(t); if (whole) return whole;
+  const d = t.match(/\b(\d{6})\b/); return d ? d[1] : '';
+}
+async function deleteSessionRoom(code){
+  if (DEMO){ localStorage.removeItem('eq_session_'+code); localStorage.removeItem('eq_players_'+code); return; }
+  const ps = await F.getDocs(F.collection(db,'sessions',code,'players'));
+  for (let i=0;i<ps.docs.length;i+=400){ const batch=F.writeBatch(db); ps.docs.slice(i,i+400).forEach(d=>batch.delete(d.ref)); await batch.commit(); }
+  await F.deleteDoc(F.doc(db,'sessions',code));
 }
 function qrImgHtml(code, size){
   const s = size||180;
@@ -433,6 +452,17 @@ async function enterRoomByCode(code){
   const ct = await contestGet(code); if (ct) return renderContestGate(code);
   alert('Không tìm thấy phòng nào với mã này. Em kiểm tra lại mã giúp thầy/cô nhé!');
   return false;
+}
+// Bắt đầu phòng trực tiếp: người có quyền "Tự đặt mã phòng" được chọn mã PIN riêng, còn lại dùng mã ngẫu nhiên như cũ
+async function startLive(quiz){
+  if (!can('customCode')){ renderHost(await store.createSession(quiz)); return; }
+  app.innerHTML=`<div class="card center"><h1>📺 Tổ chức trực tiếp</h1><p><b>${esc(quiz.title)}</b> • ${quiz.questions.length} câu</p>
+  <label class="small" style="text-align:left;display:block"><b>Mã PIN tự đặt (không bắt buộc)</b> — 4–10 ký tự chữ hoặc số, ví dụ 123456 hoặc LOP5A1. Để trống thì hệ thống tự tạo mã 6 số.</label>
+  <input id="livePin" placeholder="Để trống = mã ngẫu nhiên" maxlength="10" style="text-align:center;font-size:20px;font-weight:800;letter-spacing:2px;text-transform:uppercase">
+  <div class="row" style="justify-content:center;margin-top:10px"><button class="btn green" id="liveGo">▶ Bắt đầu phòng chờ</button><button class="btn light" id="liveBack">← Quay lại thư viện</button></div></div>`;
+  $('#liveBack').onclick=()=>renderLibrary();
+  $('#liveGo').onclick=async()=>{ const raw=$('#livePin').value.trim(); const pin=raw?normalizeRoomCode(raw):''; if(raw&&!pin) return alert('Mã PIN tự đặt gồm 4–10 ký tự chữ hoặc số (ví dụ 123456, LOP5A1), không dấu, không khoảng trắng.');
+    try{ renderHost(await store.createSession(quiz, pin||undefined)); }catch(e){ alert(e.message); } };
 }
 // Mở liên kết ?code=... là tự vào phòng ngay (chỉ xử lý 1 lần khi trang vừa tải)
 function maybeDeepLink(){
@@ -476,7 +506,7 @@ function renderJoinSetup(pin){
 function renderHome(){
   app.innerHTML=`${DEMO?'<div class="notice"><b>Đang ở chế độ demo.</b></div>':''}
   <div class="card join"><h1>🎓 PCQuiz</h1><p class="small">Nhập mã phòng do giáo viên cung cấp — mã PIN trò chơi hay mã phòng thi đều dùng chung ô này, không cần tài khoản. Có liên kết vào phòng thì dán thẳng vào ô dưới, hoặc quét mã QR là vào ngay.</p>
-  <input id="roomCode" placeholder="Mã phòng 6 số hoặc dán liên kết vào phòng" style="text-align:center;font-size:20px;font-weight:800;letter-spacing:2px">
+  <input id="roomCode" placeholder="Mã phòng hoặc dán liên kết vào phòng" style="text-align:center;font-size:20px;font-weight:800;letter-spacing:2px">
   <button class="btn green" style="width:100%;margin-top:10px" id="enterBtn">Vào phòng →</button>
   <button class="btn light" style="width:100%;margin-top:8px" id="scanBtn" type="button">📷 Quét mã QR vào phòng ngay</button>
   <div id="qrScanBox" style="display:none;margin-top:10px"><div id="qrReader" style="max-width:340px;margin:0 auto"></div>
@@ -485,7 +515,7 @@ function renderHome(){
   <div class="card center"><h2>Thầy/cô tổ chức trò chơi?</h2><p class="small">${me?`Đang đăng nhập: <b>${esc(me.displayName||me.email)}</b> • Gói <b>${esc(myPlan().name)}</b> • Hạn dùng: ${fmtDate(me.expiresAt)}`:'Đăng nhập để tạo thư viện và kho câu hỏi riêng. Chưa có tài khoản thì Đăng ký — admin phê duyệt xong mới đăng nhập được và tự động dùng gói Free.'}</p>
   <button class="btn" onclick="document.querySelector('[data-nav=library]').click()">Mở thư viện của tôi →</button></div>`;
   const go = async()=>{ const code = extractRoomCode($('#roomCode').value);
-    if (!code) return alert('Em nhập mã phòng đủ 6 số, hoặc dán liên kết vào phòng, hoặc bấm nút quét mã QR nhé!');
+    if (!code) return alert('Em nhập mã phòng do thầy/cô cung cấp (ví dụ 123456 hoặc LOP5A1), hoặc dán liên kết vào phòng, hoặc bấm nút quét mã QR nhé!');
     await enterRoomByCode(code); };
   $('#enterBtn').onclick = go;
   $('#roomCode').addEventListener('keydown', e=>{ if (e.key==='Enter') go(); });
@@ -521,7 +551,7 @@ async function renderLibrary(){
   <div data-qlist="${q.id}" style="display:none;margin-top:10px">${q.questions.map((qq,i)=>`<div style="border-top:1px solid #eee;padding:8px 0"><b>Câu ${i+1}:</b> ${richHtml(qq.text)} <span class="small">(${qq.time||20} giây • ${qq.points||0} điểm)</span>${mediaHtml(qq)}
   ${(qq.type==='tf'?['Đúng','Sai']:qq.answers).map((a,j)=>`<div class="small" style="margin-left:14px">${SHAPES[j]} ${richHtml(a)}${j===qq.correct?' <b style="color:#16a34a">✔ Đáp án đúng</b>':''}</div>`).join('')}</div>`).join('')}</div></div>`).join('')}</div>`;
   math(app);
-  app.querySelectorAll('[data-host]').forEach(b=>b.onclick=async()=>{ const q=await store.getQuiz(b.dataset.host); renderHost(await store.createSession(q)); });
+  app.querySelectorAll('[data-host]').forEach(b=>b.onclick=async()=>{ const q=await store.getQuiz(b.dataset.host); startLive(q); });
   app.querySelectorAll('[data-practice]').forEach(b=>b.onclick=async()=>{ if(requireLogin('practice')) renderPractice(await store.getQuiz(b.dataset.practice)); });
   app.querySelectorAll('[data-viewq]').forEach(b=>b.onclick=()=>{ const el=app.querySelector(`[data-qlist="${b.dataset.viewq}"]`); el.style.display = el.style.display==='none'?'block':'none'; math(el); });
   app.querySelectorAll('[data-editq]').forEach(b=>b.onclick=async()=>{ const q=await store.getQuiz(b.dataset.editq); renderCreate(q.questions, q.title, q.subject, q.id, q.cover||'', q.contestBg||'', q.coverFade, q.bgFade); });
@@ -1229,9 +1259,19 @@ async function renderPractice(quiz){ let i=0, score=0, qStart=Date.now(); const 
 const dtLocal = ms => { const d=new Date(ms - new Date().getTimezoneOffset()*60000); return d.toISOString().slice(0,16); };
 const fmtDuration = ms => { if (ms==null || isNaN(ms)) return '—'; const sec=Math.max(0,Math.round(ms/1000)); return Math.floor(sec/60)+' phút '+(sec%60)+' giây'; };
 async function contestCreate(data){
-  const code = String(Math.floor(100000+Math.random()*900000));
-  if (DEMO){ localStorage.setItem('eq_contest_'+code, JSON.stringify({code,...data})); return code; }
-  await F.setDoc(F.doc(db,'contests',code), {code,...data}); bustCache(); return code;
+  const {customCode, ...rest} = data||{};
+  let code='';
+  if (customCode){
+    code=normalizeRoomCode(customCode); if(!code) throw new Error('Mã phòng tự đặt gồm 4–10 ký tự chữ hoặc số (ví dụ 123456, LOP5A1), không dấu, không khoảng trắng.');
+    if (await contestGet(code)) throw new Error('Mã phòng '+code+' đã được dùng cho một cuộc thi hoặc bài tập khác. Thầy/cô chọn mã khác nhé!');
+    const s=await store.getSession(code);
+    if (s){ if (s.status!=='closed' && s.status!=='finished') throw new Error('Mã phòng '+code+' đang được dùng cho một phòng trực tiếp. Thầy/cô chọn mã khác nhé!'); await deleteSessionRoom(code); }
+  } else {
+    for(let i=0;i<12;i++){ const c=String(Math.floor(100000+Math.random()*900000)); if(!(await contestGet(c)) && !(await store.getSession(c))){ code=c; break; } }
+    if(!code) code=String(Math.floor(100000+Math.random()*900000));
+  }
+  if (DEMO){ localStorage.setItem('eq_contest_'+code, JSON.stringify({code,...rest})); return code; }
+  await F.setDoc(F.doc(db,'contests',code), {code,...rest}); bustCache(); return code;
 }
 async function contestGet(code){
   if (DEMO){ const r=localStorage.getItem('eq_contest_'+String(code).trim()); return r?JSON.parse(r):null; }
@@ -1318,6 +1358,7 @@ async function renderHomework(){
   <label class="small">Số lần làm tối đa (0 = không giới hạn) <input id="hwAttempts" type="number" value="1" min="0" max="10" style="width:90px"></label></div>
   <div class="row"><label class="small grow">Mật mã phòng (không bắt buộc) <input id="hwPass" placeholder="Để trống nếu không đặt mật mã"></label>
   <label class="small">Số câu mỗi lần làm (0 = tất cả) <input id="hwNumQ" type="number" value="0" min="0" max="100" style="width:90px"></label></div>
+  ${can('customCode')?`<div class="row"><label class="small grow">Mã phòng tự đặt (không bắt buộc) <input id="hwCode" placeholder="Để trống = hệ thống tự tạo mã 6 số; tự đặt: 4–10 ký tự chữ/số, ví dụ LOP5A1" maxlength="10" style="text-transform:uppercase"></label></div>`:''}
   <label class="small" style="display:block"><input type="checkbox" id="hwAnti" checked style="width:auto"> ⚠️ Bật chống gian lận (ghi số lần học sinh rời màn hình vào thống kê)</label>
   <label class="small" style="display:block"><input type="checkbox" id="hwShowRank" style="width:auto"> 🏅 Cho học sinh xem xếp hạng của mình sau khi nộp bài (xếp theo điểm, rồi tổng thời gian làm bài; học sinh chỉ thấy hạng của mình)</label>
   <button class="btn green" id="hwCreate">📚 Tạo bài tập</button>
@@ -1332,11 +1373,12 @@ async function renderHomework(){
     if(!startAt||!endAt||endAt<=startAt) return alert('Khung giờ chưa hợp lệ: giờ kết thúc phải sau giờ bắt đầu.');
     const selCls = classes.filter(c=>app.querySelector(`[data-hwclass="${c.id}"]`)?.checked);
     const hwAttempts = parseHomeworkAttempts($('#hwAttempts').value); if(hwAttempts===null) return alert('Số lần làm tối đa chưa hợp lệ: nhập 0 để không giới hạn, hoặc nhập số từ 1 đến 10.');
-    const code = await contestCreate({ cover: quiz.cover||'', contestBg: quiz.contestBg||'', bgFade: quiz.bgFade??85, quizId: quiz.id, title: quiz.title, subject: quiz.subject||'', questions: quiz.questions,
+    const hwCodeRaw = $('#hwCode')?.value.trim()||''; const hwCode = hwCodeRaw?normalizeRoomCode(hwCodeRaw):''; if(hwCodeRaw&&!hwCode) return alert('Mã phòng tự đặt gồm 4–10 ký tự chữ hoặc số (ví dụ 123456, LOP5A1), không dấu, không khoảng trắng.');
+    let code; try{ code = await contestCreate({ customCode: hwCode||undefined, cover: quiz.cover||'', contestBg: quiz.contestBg||'', bgFade: quiz.bgFade??85, quizId: quiz.id, title: quiz.title, subject: quiz.subject||'', questions: quiz.questions,
       classId: selCls[0]?.id||'', classIds: selCls.map(c=>c.id), className: selCls.map(c=>c.name).join(', '), startAt, endAt, password: $('#hwPass').value.trim(),
       maxAttempts: hwAttempts, antiCheat: $('#hwAnti').checked, numQuestions: Math.max(0,+$('#hwNumQ').value||0), showLeaderboard: false, showRanking: $('#hwShowRank').checked,
       mode: 'homework', totalMinutes: Math.max(1,+$('#hwMinutes').value||45), totalPoints: Math.max(1,+$('#hwPoints').value||100),
-      ownerUid: me?.uid||'', ownerEmail: me?.email||'', createdAt: Date.now() });
+      ownerUid: me?.uid||'', ownerEmail: me?.email||'', createdAt: Date.now() }); }catch(e){ return alert(e.message); }
     alert('Đã tạo bài tập! Mã phòng: '+code+'\nThầy/cô gửi mã này cho học sinh, hoặc bấm nút "📱 QR / Liên kết" ở bài tập vừa tạo để chép liên kết / cho học sinh quét mã QR vào thẳng bài tập trong khung giờ đã đặt.');
     renderHomework();
   };
@@ -1351,9 +1393,13 @@ async function renderHomework(){
 async function renderHomeworkEdit(code){
   const ct = await contestGet(code); if(!ct || ct.mode!=='homework'){ alert('Không tìm thấy bài tập.'); return renderHomework(); }
   const classes = (await store.listClasses()).filter(c=>me?.role==='admin'||c.ownerUid===me?.uid);
+  const quizzes = (await store.listQuizzes()).filter(q=>me?.role==='admin'||!q.ownerUid||q.ownerUid===me?.uid);
+  const curQuiz = quizzes.find(q=>q.id===ct.quizId);
   const selected = new Set((Array.isArray(ct.classIds)&&ct.classIds.length)?ct.classIds:(ct.classId?[ct.classId]:[]));
   app.innerHTML=`<div class="card"><h1>✏️ Sửa bài tập</h1>
   <p><b>${esc(ct.title)}</b> • Mã phòng <b>${esc(ct.code)}</b> • ${ct.questions?.length||0} câu<br><span class="small">Thay đổi áp dụng cho các lượt làm sau khi lưu; kết quả đã nộp trước đó được giữ nguyên.</span></p>
+  <label class="small"><b>Chọn lại bộ đề</b></label>
+  <select id="hweQuiz">${curQuiz?'':`<option value="${esc(ct.quizId||'')}" selected>${esc(ct.title)} (${ct.questions?.length||0} câu) — đề hiện tại</option>`}${quizzes.map(q=>`<option value="${q.id}" ${q.id===ct.quizId?'selected':''}>${esc(q.title)} (${q.questions.length} câu)</option>`).join('')}</select>
   <label class="small"><b>Chọn lớp</b> (không bắt buộc — chọn 1 hoặc nhiều lớp; nếu có chọn lớp, học sinh chọn lớp rồi chọn tên theo danh sách lớp)</label>
   <div style="margin:4px 0 10px">${classes.length? classes.map(c=>`<label class="small" style="margin-right:16px"><input type="checkbox" data-hweclass="${c.id}" ${selected.has(c.id)?'checked':''} style="width:auto"> ${esc(c.name)}</label>`).join('') : '<span class="small">Chưa có lớp nào.</span>'}</div>
   <div class="row"><label class="small grow">Mở bài từ ngày giờ <input id="hweStart" type="datetime-local" value="${dtLocal(ct.startAt)}"></label>
@@ -1374,7 +1420,10 @@ async function renderHomeworkEdit(code){
     const attempts=parseHomeworkAttempts($('#hweAttempts').value); if(attempts===null) return alert('Số lần làm tối đa chưa hợp lệ: nhập 0 để không giới hạn, hoặc nhập số từ 1 đến 10.');
     const totalMinutes=Math.max(1,+$('#hweMinutes').value||45), totalPoints=Math.max(1,+$('#hwePoints').value||100);
     const selCls=classes.filter(c=>app.querySelector(`[data-hweclass="${c.id}"]`)?.checked);
-    await contestPatch(code,{ classId:selCls[0]?.id||'', classIds:selCls.map(c=>c.id), className:selCls.map(c=>c.name).join(', '), startAt, endAt, password:$('#hwePass').value.trim(), maxAttempts:attempts, antiCheat:$('#hweAnti').checked, numQuestions:Math.max(0,+$('#hweNumQ').value||0), totalMinutes, totalPoints, showRanking:$('#hweShowRank').checked, showLeaderboard:false, closed: ct.closed ? !$('#hweReopen')?.checked : false });
+    const quiz=quizzes.find(q=>q.id===$('#hweQuiz').value);
+    const quizChanged=!!quiz && quiz.id!==ct.quizId;
+    if(quizChanged){ const n=await contestResultCount(code); if(n>0 && !confirm(`Bài tập này đã có ${n} lượt làm bài. Đổi sang đề "${quiz.title}" sẽ áp dụng cho các lượt làm sau; kết quả đã nộp vẫn giữ nguyên nhưng thống kê sẽ gồm cả hai đề. Thầy/cô vẫn đổi đề chứ?`)) return; }
+    await contestPatch(code,{ classId:selCls[0]?.id||'', classIds:selCls.map(c=>c.id), className:selCls.map(c=>c.name).join(', '), startAt, endAt, password:$('#hwePass').value.trim(), maxAttempts:attempts, antiCheat:$('#hweAnti').checked, numQuestions:Math.max(0,+$('#hweNumQ').value||0), totalMinutes, totalPoints, showRanking:$('#hweShowRank').checked, showLeaderboard:false, closed: ct.closed ? !$('#hweReopen')?.checked : false, ...(quizChanged?{quizId:quiz.id,title:quiz.title,subject:quiz.subject||'',questions:quiz.questions,cover:quiz.cover||'',contestBg:quiz.contestBg||'',bgFade:quiz.bgFade??85}:{}) });
     alert('Đã lưu thay đổi bài tập!'); renderHomework();
   };
 }
@@ -1394,6 +1443,7 @@ async function renderContests(){
   <label class="small grow">Đến ngày giờ <input id="ctEnd" type="datetime-local" value="${dtLocal(now+2*3600*1000)}"></label></div>
   <div class="row"><label class="small grow">Mật mã phòng thi (không bắt buộc) <input id="ctPass" placeholder="Để trống nếu không đặt mật mã"></label>
   <label class="small">Số lần làm lại tối đa <input id="ctAttempts" type="number" value="1" min="1" max="10" style="width:90px"></label></div>
+  ${can('customCode')?`<div class="row"><label class="small grow">Mã phòng tự đặt (không bắt buộc) <input id="ctCode" placeholder="Để trống = hệ thống tự tạo mã 6 số; tự đặt: 4–10 ký tự chữ/số, ví dụ LOP5A1" maxlength="10" style="text-transform:uppercase"></label></div>`:''}
   <label class="small" style="display:block"><input type="checkbox" id="ctAnti" checked style="width:auto"> ⚠️ Bật chống gian lận (rời màn hình khi đang làm: điểm câu đó còn 50%, ghi số lần vào thống kê)</label>
   <label class="small"><b>Số câu hỏi mỗi lần thi</b> — để <b>0</b> là lấy tất cả câu trong bộ đề; nếu đặt số, mỗi lần làm bài hệ thống tự chọn ngẫu nhiên đủ số câu đó và xáo trộn thứ tự câu lẫn phương án <input id="ctNumQ" type="number" value="0" min="0" max="100" style="width:90px"></label>
   <label class="small" style="display:block"><input type="checkbox" id="ctShowBoard" style="width:auto"> 🏆 Cho học sinh xem bảng xếp hạng đầy đủ sau khi nộp bài (thứ hạng, tên, thời gian làm bài, điểm)</label>
@@ -1408,10 +1458,11 @@ async function renderContests(){
     const startAt = new Date($('#ctStart').value).getTime(), endAt = new Date($('#ctEnd').value).getTime();
     if(!startAt||!endAt||endAt<=startAt) return alert('Khung giờ thi chưa hợp lệ: giờ kết thúc phải sau giờ bắt đầu.');
     const selCls = classes.filter(c=>app.querySelector(`[data-ctclass="${c.id}"]`)?.checked);
-    const code = await contestCreate({ cover: quiz.cover||'', contestBg: quiz.contestBg||'', bgFade: quiz.bgFade??85, quizId: quiz.id, title: quiz.title, subject: quiz.subject||'', questions: quiz.questions,
+    const ctCodeRaw = $('#ctCode')?.value.trim()||''; const ctCode = ctCodeRaw?normalizeRoomCode(ctCodeRaw):''; if(ctCodeRaw&&!ctCode) return alert('Mã phòng tự đặt gồm 4–10 ký tự chữ hoặc số (ví dụ 123456, LOP5A1), không dấu, không khoảng trắng.');
+    let code; try{ code = await contestCreate({ customCode: ctCode||undefined, cover: quiz.cover||'', contestBg: quiz.contestBg||'', bgFade: quiz.bgFade??85, quizId: quiz.id, title: quiz.title, subject: quiz.subject||'', questions: quiz.questions,
       classId: selCls[0]?.id||'', classIds: selCls.map(c=>c.id), className: selCls.map(c=>c.name).join(', '), startAt, endAt, password: $('#ctPass').value.trim(),
       maxAttempts: Math.max(1,Math.min(10,+$('#ctAttempts').value||1)), antiCheat: $('#ctAnti').checked, numQuestions: Math.max(0,+$('#ctNumQ').value||0), showLeaderboard: $('#ctShowBoard').checked, mode: 'contest',
-      ownerUid: me?.uid||'', ownerEmail: me?.email||'', createdAt: Date.now() });
+      ownerUid: me?.uid||'', ownerEmail: me?.email||'', createdAt: Date.now() }); }catch(e){ return alert(e.message); }
     alert('Đã tạo cuộc thi! Mã phòng thi: '+code+'\nThầy/cô gửi mã này cho học sinh, hoặc bấm nút "📱 QR / Liên kết" ở cuộc thi vừa tạo để chép liên kết / cho học sinh quét mã QR vào thẳng phòng thi trong khung giờ đã đặt.');
     renderContests();
   };
@@ -1667,8 +1718,11 @@ async function renderReports(){
 async function renderContestEdit(code){
   const ct = await contestGet(code); if(!ct){ alert('Không tìm thấy cuộc thi.'); return; }
   const toLocal = ts => new Date(ts - new Date().getTimezoneOffset()*60000).toISOString().slice(0,16);
+  const hwQuizzes = ct.mode==='homework' ? (await store.listQuizzes()).filter(q=>me?.role==='admin'||!q.ownerUid||q.ownerUid===me?.uid) : [];
+  const hwCurQuiz = hwQuizzes.find(q=>q.id===ct.quizId);
   app.innerHTML=`<div class="card"><h1>✏️ ${ct.mode==='homework'?'Sửa bài tập':'Sửa cuộc thi'}</h1>
   <p><b>${esc(ct.title)}</b> • Mã phòng thi <b>${esc(ct.code)}</b></p>
+  ${ct.mode==='homework'?`<label class="small"><b>Chọn lại bộ đề</b></label><select id="ceQuiz">${hwCurQuiz?'':`<option value="${esc(ct.quizId||'')}" selected>${esc(ct.title)} (${ct.questions?.length||0} câu) — đề hiện tại</option>`}${hwQuizzes.map(q=>`<option value="${q.id}" ${q.id===ct.quizId?'selected':''}>${esc(q.title)} (${q.questions.length} câu)</option>`).join('')}</select>`:''}
   <label class="small">Giờ bắt đầu <input id="ceStart" type="datetime-local" value="${toLocal(ct.startAt)}"></label>
   <label class="small">Giờ kết thúc <input id="ceEnd" type="datetime-local" value="${toLocal(ct.endAt)}"></label>
   <label class="small">Mật mã phòng thi (để trống nếu không dùng) <input id="cePass" value="${esc(ct.password||'')}"></label>
@@ -1683,7 +1737,10 @@ async function renderContestEdit(code){
     if(!startAt||!endAt||endAt<=startAt) return alert('Khung giờ thi chưa hợp lệ: giờ kết thúc phải sau giờ bắt đầu.');
     const attempts = ct.mode==='homework' ? parseHomeworkAttempts($('#ceAttempts').value) : Math.max(1,Math.min(10,+$('#ceAttempts').value||1));
     if(attempts===null) return alert('Số lần làm tối đa chưa hợp lệ: nhập 0 để không giới hạn, hoặc nhập số từ 1 đến 10.');
-    await contestPatch(code,{ startAt, endAt, password: $('#cePass').value.trim(), maxAttempts: attempts, numQuestions: Math.max(0,+$('#ceNumQ').value||0), antiCheat: $('#ceAnti').checked, ...(ct.mode==='homework' ? { showRanking: $('#ceShow').checked, showLeaderboard: false } : { showLeaderboard: $('#ceShow').checked }), ...(document.getElementById('ceHwMinutes')? { totalMinutes: Math.max(1,+$('#ceHwMinutes').value||45), totalPoints: Math.max(1,+$('#ceHwPoints').value||100) } : {}) });
+    const ceQuiz = ct.mode==='homework' ? hwQuizzes.find(q=>q.id===$('#ceQuiz')?.value) : null;
+    const ceQuizChanged = !!ceQuiz && ceQuiz.id!==ct.quizId;
+    if(ceQuizChanged){ const n=await contestResultCount(code); if(n>0 && !confirm(`Bài tập này đã có ${n} lượt làm bài. Đổi sang đề "${ceQuiz.title}" sẽ áp dụng cho các lượt làm sau; kết quả đã nộp vẫn giữ nguyên nhưng thống kê sẽ gồm cả hai đề. Thầy/cô vẫn đổi đề chứ?`)) return; }
+    await contestPatch(code,{ startAt, endAt, password: $('#cePass').value.trim(), maxAttempts: attempts, numQuestions: Math.max(0,+$('#ceNumQ').value||0), antiCheat: $('#ceAnti').checked, ...(ct.mode==='homework' ? { showRanking: $('#ceShow').checked, showLeaderboard: false } : { showLeaderboard: $('#ceShow').checked }), ...(document.getElementById('ceHwMinutes')? { totalMinutes: Math.max(1,+$('#ceHwMinutes').value||45), totalPoints: Math.max(1,+$('#ceHwPoints').value||100) } : {}), ...(ceQuizChanged?{quizId:ceQuiz.id,title:ceQuiz.title,subject:ceQuiz.subject||'',questions:ceQuiz.questions,cover:ceQuiz.cover||'',contestBg:ceQuiz.contestBg||'',bgFade:ceQuiz.bgFade??85}:{}) });
     alert('Đã lưu thay đổi cuộc thi!'); renderReports(); };
 }
 const leaderboard=(ps,m)=>`<h2>🏆 Bảng xếp hạng</h2><table class="sortable"><tr><th>Hạng</th><th>Người chơi</th><th>Điểm</th></tr>${ps.slice(0,10).map((p,i)=>`<tr ${m&&p.id===m?'style="background:#fff3cd;font-weight:800"':''}><td data-sort="${i+1}">${i+1}</td><td>${p.avatar||'🙂'} ${esc(p.nickname)} ${p.streak>=3?'🔥':''}</td><td data-sort="${p.score||0}">${p.score||0} điểm</td></tr>`).join('')}</table>`;
