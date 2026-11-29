@@ -902,7 +902,7 @@ function collectAIQuestions(parsed,time,seen,limit){
 async function verifyAIQuestions(qs,topic,extraParts,ownKey,ctl){
   const checks=new Map(); const chunkSize=8;
   const hasDoc = Array.isArray(extraParts) && extraParts.length>0;
-  const grounding = hasDoc ? ' Tài liệu đính kèm là nguồn kiến thức DUY NHẤT để kiểm chứng: nội dung câu hỏi, đáp án đúng và lời giải phải suy ra trực tiếp từ tài liệu. Nếu câu hỏi cần kiến thức ngoài tài liệu, thêm dữ kiện/số liệu/khái niệm không có trong tài liệu, hoặc tài liệu không đủ căn cứ để khẳng định đáp án đúng, đặt answer=-1 và ghi rõ lý do vào issue.' : '';
+  const grounding = hasDoc ? ' Tài liệu đính kèm là căn cứ kiến thức để kiểm chứng: hãy nắm kiến thức trong tài liệu và chỉ chấp nhận câu hỏi kiểm tra đúng phần kiến thức đó. Câu hỏi được diễn đạt lại, đổi cách hỏi hoặc vận dụng kiến thức vào ví dụ/tình huống/số liệu mới; không loại câu chỉ vì cách hỏi, ví dụ hay số liệu không xuất hiện nguyên văn trong tài liệu. Chỉ đặt answer=-1 khi câu hỏi đòi hỏi kiến thức ngoài phạm vi tài liệu, mâu thuẫn với tài liệu, hoặc kiến thức trong tài liệu không đủ để xác định đáp án đúng; ghi rõ lý do vào issue.' : '';
   for(let start=0;start<qs.length;start+=chunkSize){
     const chunk=qs.slice(start,start+chunkSize);
     const payload=chunk.map((q,i)=>({index:start+i,text:q.text,answers:q.answers}));
@@ -931,7 +931,7 @@ function renderAI(){
   <div class="row"><a class="btn light" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">🔑 Tới trang lấy API key miễn phí</a><button class="btn" id="saveKey" type="button">💾 Lưu API key</button><span class="small" id="saveKeyMsg"></span></div>
   <p class="small">Key sẽ được lưu vào kho key chung của hệ thống để dùng chung; lần sau thầy/cô không cần nhập lại.</p>
   <button class="btn green" id="doAI">✨ Tạo câu hỏi bằng AI</button> <button class="btn red" id="aiCancel" type="button" style="display:none">⏹ Huỷ tạo</button> <span id="aiStatus" class="small"></span>
-  <p class="small">Hệ thống tự kiểm tra đủ số câu, loại câu trùng hoặc lỗi định dạng và kiểm chứng đáp án (đặc biệt câu Toán) trước khi hiện đề. Nếu AI chưa đạt, hệ thống sẽ tự tạo bổ sung hoặc báo tạo lại thay vì đưa ra đề thiếu hay sai đáp án. Khi thầy/cô đính kèm tài liệu, AI chỉ được dùng kiến thức trong tài liệu để ra đề và kiểm chứng; câu nào không có căn cứ trong tài liệu sẽ bị loại.</p>
+  <p class="small">Hệ thống tự kiểm tra đủ số câu, loại câu trùng hoặc lỗi định dạng và kiểm chứng đáp án (đặc biệt câu Toán) trước khi hiện đề. Nếu AI chưa đạt, hệ thống sẽ tự tạo bổ sung hoặc báo tạo lại thay vì đưa ra đề thiếu hay sai đáp án. Khi thầy/cô đính kèm tài liệu, AI học kiến thức từ tài liệu để ra đề kiểm tra đúng phần kiến thức đó; AI có thể đổi cách hỏi và vận dụng kiến thức để tạo đủ số câu yêu cầu, nhưng không đưa kiến thức ngoài tài liệu vào đề.</p>
   <div id="aiResult" style="margin-top:14px"></div></div>`;
   let pastedImages = aiPastedImages;
   const drawPastePrev = ()=>{ const box=$('#aiPastePrev'); if(!box) return;
@@ -963,7 +963,7 @@ function renderAI(){
       for (let k=0;k<pastedImages.length;k++){ const e2=await extractFileForAI(pastedImages[k]); allParts.push(...e2.parts); docNames.push('Ảnh chụp màn hình '+(k+1)); }
       const extra = { parts: allParts, note: docNames.length? ' (dựa trên tài liệu: '+docNames.join(', ')+')' : '' };
       const hasDoc = extra.parts.length>0;
-      const docGrounding = hasDoc ? 'BÁM SÁT TÀI LIỆU TUYỆT ĐỐI: Tài liệu đính kèm là nguồn kiến thức DUY NHẤT. Chỉ tạo câu hỏi mà nội dung, đáp án đúng và lời giải suy ra trực tiếp từ tài liệu. Không dùng kiến thức ngoài tài liệu, không suy diễn vượt quá tài liệu, không thêm tên gọi, định nghĩa, số liệu hay dữ kiện không có trong tài liệu. Chủ đề ở trên chỉ là phạm vi mong muốn; phần nào của chủ đề nằm ngoài tài liệu thì bỏ qua. Được diễn đạt lại hoặc vận dụng trực tiếp quy tắc/công thức/ví dụ trong tài liệu, nhưng không đưa vào dữ kiện mới ngoài tài liệu. Trong "solution", nêu ngắn gọn căn cứ trong tài liệu cho đáp án đúng.\n' : '';
+      const docGrounding = hasDoc ? 'TÀI LIỆU LÀ CĂN CỨ KIẾN THỨC: Hãy học và nắm kiến thức trong tài liệu đính kèm, rồi ra đề kiểm tra đúng phần kiến thức đó. Được diễn đạt lại, đổi cách hỏi, vận dụng kiến thức vào ví dụ/tình huống/số liệu mới và hỏi cùng một kiến thức ở nhiều góc độ để tạo đủ số câu yêu cầu; không bị giới hạn bởi số ý nêu trực tiếp trong tài liệu. Tuy nhiên không đưa vào kiến thức, khái niệm, định nghĩa hay nội dung ngoài phạm vi kiến thức của tài liệu, và không làm trái với tài liệu. Chủ đề ở trên chỉ là phạm vi mong muốn; phần nào nằm ngoài kiến thức tài liệu thì bỏ qua. Trong "solution", nêu ngắn gọn kiến thức trong tài liệu mà câu hỏi kiểm tra.\n' : '';
       const aiTime = +$('#aiTime').value;
       const requestQuestions = async(need, avoidTexts)=>{
         const avoid = avoidTexts.length ? `\nKhông được trùng hoặc gần giống các câu đã có sau đây:\n${avoidTexts.slice(-40).map((t,i)=>`${i+1}. ${String(t).slice(0,180)}`).join('\n')}` : '';
@@ -976,14 +976,14 @@ correct là vị trí đáp án đúng từ 0 đến 3, hãy xáo trộn vị tr
       };
       let candidates=[]; const seenAI=new Set();
       for(let round=0; round<4 && candidates.length<count; round++){
-        ctl.phase = round===0 ? (hasDoc?'Đang tạo câu hỏi bám sát tài liệu':'Đang tạo câu hỏi') : 'Đang bổ sung câu còn thiếu';
+        ctl.phase = round===0 ? (hasDoc?'Đang tạo câu hỏi theo kiến thức tài liệu':'Đang tạo câu hỏi') : 'Đang bổ sung câu còn thiếu';
         const parsed = await requestQuestions(count-candidates.length, candidates.map(q=>q.text));
         candidates.push(...collectAIQuestions(parsed, aiTime, seenAI, count-candidates.length));
       }
-      if(candidates.length<count) throw new Error(hasDoc ? `Tài liệu chưa đủ căn cứ để tạo đủ ${count} câu bám sát tài liệu (mới có ${candidates.length} câu đạt kiểm tra). Thầy/cô giảm số câu hoặc bổ sung tài liệu rồi tạo lại nhé!` : `AI chưa tạo đủ ${count} câu hợp lệ (mới có ${candidates.length} câu đạt kiểm tra định dạng và không trùng lặp). Thầy/cô bấm tạo lại nhé!`);
+      if(candidates.length<count) throw new Error(hasDoc ? `AI chưa tạo đủ ${count} câu đạt kiểm tra theo kiến thức tài liệu (mới có ${candidates.length} câu). Thầy/cô bấm tạo lại nhé!` : `AI chưa tạo đủ ${count} câu hợp lệ (mới có ${candidates.length} câu đạt kiểm tra định dạng và không trùng lặp). Thầy/cô bấm tạo lại nhé!`);
       let replacedAI=0, correctedAI=0;
       for(let vround=0; vround<3; vround++){
-        ctl.phase=hasDoc?'Đang kiểm chứng đáp án và căn cứ tài liệu':'Đang kiểm chứng đáp án';
+        ctl.phase=hasDoc?'Đang kiểm chứng đáp án theo kiến thức tài liệu':'Đang kiểm chứng đáp án';
         const checks=await verifyAIQuestions(candidates, topic, extra.parts, ownKey, ctl);
         const disputed=[];
         candidates.forEach((q,i)=>{ const c=checks.get(i); if(!c||c.answer!==q.correct) disputed.push(i); });
@@ -991,10 +991,10 @@ correct là vị trí đáp án đúng từ 0 đến 3, hãy xáo trộn vị tr
         if(vround===2){
           let unresolved=0;
           disputed.forEach(i=>{ const c=checks.get(i); if(c&&c.answer>=0&&c.answer<=3&&c.confidence==='high'){ candidates[i].correct=c.answer; correctedAI++; } else unresolved++; });
-          if(unresolved) throw new Error(hasDoc ? 'Một số câu AI chưa đạt kiểm chứng đáp án hoặc chưa có căn cứ rõ ràng trong tài liệu nên hệ thống không đưa ra đề này. Thầy/cô giảm số câu, bổ sung tài liệu hoặc bấm tạo lại nhé!' : 'Một số câu AI chưa đạt kiểm chứng đáp án nên hệ thống không đưa ra đề này để tránh sai đáp án. Thầy/cô bấm tạo lại nhé!');
+          if(unresolved) throw new Error(hasDoc ? 'Một số câu AI chưa đạt kiểm chứng đáp án hoặc vượt ngoài kiến thức tài liệu nên hệ thống không đưa ra đề này để tránh sai kiến thức. Thầy/cô bấm tạo lại nhé!' : 'Một số câu AI chưa đạt kiểm chứng đáp án nên hệ thống không đưa ra đề này để tránh sai đáp án. Thầy/cô bấm tạo lại nhé!');
           break;
         }
-        ctl.phase=hasDoc?'Đang thay câu chưa đạt kiểm chứng/căn cứ tài liệu':'Đang thay câu chưa đạt kiểm chứng';
+        ctl.phase='Đang thay câu chưa đạt kiểm chứng';
         const keep=candidates.filter((_,i)=>!disputed.includes(i));
         const parsed=await requestQuestions(disputed.length, candidates.map(q=>q.text));
         const fresh=collectAIQuestions(parsed, aiTime, seenAI, disputed.length);
@@ -1003,10 +1003,10 @@ correct là vị trí đáp án đúng từ 0 đến 3, hãy xáo trộn vị tr
           const p2=await requestQuestions(count-candidates.length, candidates.map(q=>q.text));
           candidates.push(...collectAIQuestions(p2, aiTime, seenAI, count-candidates.length));
         }
-        if(candidates.length<count) throw new Error(hasDoc ? `Tài liệu chưa đủ căn cứ để tạo đủ ${count} câu đạt kiểm chứng (mới có ${candidates.length} câu). Thầy/cô giảm số câu hoặc bổ sung tài liệu rồi tạo lại nhé!` : `AI chưa tạo đủ ${count} câu đạt kiểm chứng (mới có ${candidates.length} câu). Thầy/cô bấm tạo lại nhé!`);
+        if(candidates.length<count) throw new Error(hasDoc ? `AI chưa tạo đủ ${count} câu đạt kiểm chứng theo kiến thức tài liệu (mới có ${candidates.length} câu). Thầy/cô bấm tạo lại nhé!` : `AI chưa tạo đủ ${count} câu đạt kiểm chứng (mới có ${candidates.length} câu). Thầy/cô bấm tạo lại nhé!`);
       }
       const qs=candidates.slice(0,count).map(q=>({text:q.text,type:'quiz',answers:q.answers,correct:q.correct,time:q.time,points:1000,media:null}));
-      $('#aiStatus').textContent=`Đã tạo đủ ${qs.length} câu ${hasDoc?'bám sát tài liệu ':''}và kiểm chứng đáp án${extra.note}.${replacedAI?` Đã thay ${replacedAI} câu chưa đạt kiểm chứng.`:''}${correctedAI?` Đã sửa vị trí đáp án của ${correctedAI} câu theo kiểm chứng.`:''}`;
+      $('#aiStatus').textContent=`Đã tạo đủ ${qs.length} câu ${hasDoc?'theo kiến thức tài liệu ':''}và kiểm chứng đáp án${extra.note}.${replacedAI?` Đã thay ${replacedAI} câu chưa đạt kiểm chứng.`:''}${correctedAI?` Đã sửa vị trí đáp án của ${correctedAI} câu theo kiểm chứng.`:''}`;
       $('#aiResult').innerHTML=`${qs.map((q,i)=>`<p class="small">Câu ${i+1}: ${richHtml(q.text)}<br>${q.answers.map((a,j)=>`${SHAPES[j]} ${richHtml(a)}${j===q.correct?' <b>✔</b>':''}`).join('<br>')}</p>`).join('')}
       <div class="row"><button class="btn green" id="aiSave">💾 Lưu vào thư viện</button><button class="btn light" id="aiEdit">Mở trong trình tạo để sửa</button></div>`;
       $('#aiSave').onclick=async()=>{ const chk=await checkQuizLimits(qs.length); if(chk!==true) return alert(chk);
