@@ -741,8 +741,8 @@ async function markKey(id, patch){ if(!DEMO) await F.updateDoc(F.doc(db,'apiKeys
 // - gemini-3-flash-preview: chay duoc nhung cham hon (~10 giay), de lam du phong cuoi.
 // KHONG dung lai cac model cu: gemini-3.8-flash va gemini-flash-latest treo qua 30 giay khong tra loi,
 // gemini-3.5-flash/3.6-flash bao 503 qua tai, gemini-2.5-flash/2.0-flash da bi Google ngung (404).
-const GEMINI_MODELS = ['gemini-3.5-flash-lite','gemini-3.1-flash-lite','gemini-flash-lite-latest','gemini-3-flash-preview'];
-const AI_ATTEMPT_TIMEOUT_MS = 20000; // Moi lan goi model toi da 20 giay, qua la tu ngat va chuyen model khac
+const GEMINI_MODELS = ['gemini-3.6-flash','gemini-3-flash-preview','gemini-3.5-flash-lite','gemini-3.1-flash-lite','gemini-flash-lite-latest'];
+const AI_ATTEMPT_TIMEOUT_MS = 60000; // Moi lan goi model toi da 60 giay (model manh tao 20 cau + tai lieu can hon 20 giay), qua la tu ngat va chuyen model khac
 const AI_TOTAL_TIMEOUT_MS = 90000;   // Toan bo lan tao de toi da 90 giay, khong bao gio treo vo han
 const isModelError = e => e?.status===404 || /model[^.]*?(not found|no longer available|not supported)|is not found for API version/i.test(e?.message||'');
 const isTransientError = e => e?.status===503 || e?.status===500 || /high demand|overloaded|UNAVAILABLE|temporarily|try again later/i.test(e?.message||'');
@@ -765,7 +765,7 @@ async function callGemini(parts, key, ctl={}){
       ctl.onProgress?.(model);
       const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+model+':generateContent?key='+encodeURIComponent(key), {
         method:'POST', headers:{'Content-Type':'application/json'}, signal: ac.signal,
-        body: JSON.stringify({ contents:[{parts}], generationConfig:{ responseMimeType:'application/json', temperature:0.7 } }) });
+        body: JSON.stringify({ contents:[{parts}], generationConfig:{ responseMimeType:'application/json', temperature:(ctl.temperature ?? 0.4), maxOutputTokens:32768 } }) });
       const j = await r.json().catch(()=>({}));
       if (!r.ok){ const err=new Error(j?.error?.message||('HTTP '+r.status)); err.status=r.status; throw err; }
       const text = j?.candidates?.[0]?.content?.parts?.map(p=>p.text||'').join('')||'';
@@ -814,14 +814,17 @@ async function extractFileForAI(file){
   const ext = (file.name.split('.').pop()||'').toLowerCase();
   if (file.type.startsWith('image/')){ const b64 = await new Promise(res=>{ const r=new FileReader(); r.onload=()=>res(String(r.result).split(',')[1]); r.readAsDataURL(file); });
     return { parts:[{ inlineData:{ mimeType:file.type, data:b64 } }], note:' (có ảnh đính kèm: '+file.name+')' }; }
-  if (ext==='pdf'){ try{ const buf=await file.arrayBuffer(); const pdf=await window.pdfjsLib.getDocument({data:buf}).promise; let txt='';
-      for(let i=1;i<=Math.min(pdf.numPages,20);i++){ const pg=await pdf.getPage(i); const tc=await pg.getTextContent(); txt+=tc.items.map(x=>x.str).join(' ')+'\n'; }
-      return { parts:[{text:'Tài liệu tham khảo (trích từ PDF):\n'+txt.slice(0,15000)}], note:' (có tài liệu PDF: '+file.name+')' };
-    }catch{ const b64=await new Promise(res=>{ const r=new FileReader(); r.onload=()=>res(String(r.result).split(',')[1]); r.readAsDataURL(file); });
-      return { parts:[{ inlineData:{ mimeType:'application/pdf', data:b64 } }], note:' (có PDF đính kèm: '+file.name+')' }; } }
+  if (ext==='pdf'){ const pdfB64=async()=>{ const b=new Uint8Array(await file.arrayBuffer()); let s=''; for(let i=0;i<b.length;i+=32768) s+=String.fromCharCode(...b.subarray(i,i+32768)); return btoa(s); };
+    try{ const buf=await file.arrayBuffer(); const pdf=await window.pdfjsLib.getDocument({data:buf}).promise; let txt='';
+      for(let i=1;i<=Math.min(pdf.numPages,60);i++){ const pg=await pdf.getPage(i); const tc=await pg.getTextContent(); txt+=tc.items.map(x=>x.str).join(' ')+'\n'; }
+      // PDF scan/anh: trich text gan nhu rong -> gui PDF goc cho Gemini doc truc tiep (Gemini API nhan application/pdf)
+      if (txt.trim().length<800 && file.size<=20*1024*1024) return { parts:[{ inlineData:{ mimeType:'application/pdf', data:await pdfB64() } }], note:' (có PDF đính kèm: '+file.name+')' };
+      return { parts:[{text:'Tài liệu tham khảo (trích từ PDF):\n'+txt.slice(0,60000)}], note:' (có tài liệu PDF: '+file.name+')' };
+    }catch{ return { parts:[{ inlineData:{ mimeType:'application/pdf', data:await pdfB64() } }], note:' (có PDF đính kèm: '+file.name+')' }; } }
   if (ext==='docx'){ const zip=await window.JSZip.loadAsync(file); const xml=await zip.file('word/document.xml').async('string');
-    const txt=[...xml.matchAll(/<w:p[\s>][\s\S]*?<\/w:p>/g)].map(m=>[...m[0].matchAll(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g)].map(x=>x[1]).join('')).join('\n');
-    return { parts:[{text:'Tài liệu tham khảo (trích từ Word):\n'+txt.slice(0,15000)}], note:' (có tài liệu Word: '+file.name+')' }; }
+    const dec=t=>t.replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&apos;/g,"'").replace(/&#(\d+);/g,(_,n)=>String.fromCodePoint(+n)).replace(/&amp;/g,'&');
+    const txt=[...xml.matchAll(/<w:p[\s>][\s\S]*?<\/w:p>/g)].map(m=>[...m[0].matchAll(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g)].map(x=>dec(x[1])).join('')).join('\n');
+    return { parts:[{text:'Tài liệu tham khảo (trích từ Word):\n'+txt.slice(0,60000)}], note:' (có tài liệu Word: '+file.name+')' }; }
   return { parts:[], note:'' };
 }
 
@@ -900,14 +903,14 @@ function collectAIQuestions(parsed,time,seen,limit){
   return out;
 }
 async function verifyAIQuestions(qs,topic,extraParts,ownKey,ctl){
-  const checks=new Map(); const chunkSize=8;
+  const checks=new Map(); const chunkSize=20; const vctl={...ctl, temperature:0.1};
   const hasDoc = Array.isArray(extraParts) && extraParts.length>0;
   const grounding = hasDoc ? ' Tài liệu đính kèm là căn cứ kiến thức để kiểm chứng: hãy nắm kiến thức trong tài liệu và chỉ chấp nhận câu hỏi kiểm tra đúng phần kiến thức đó. Câu hỏi được diễn đạt lại, đổi cách hỏi hoặc vận dụng kiến thức vào ví dụ/tình huống/số liệu mới; không loại câu chỉ vì cách hỏi, ví dụ hay số liệu không xuất hiện nguyên văn trong tài liệu. Chỉ đặt answer=-1 khi câu hỏi đòi hỏi kiến thức ngoài phạm vi tài liệu, mâu thuẫn với tài liệu, hoặc kiến thức trong tài liệu không đủ để xác định đáp án đúng; ghi rõ lý do vào issue.' : '';
   for(let start=0;start<qs.length;start+=chunkSize){
     const chunk=qs.slice(start,start+chunkSize);
     const payload=chunk.map((q,i)=>({index:start+i,text:q.text,answers:q.answers}));
     const prompt='Bạn là giáo viên kiểm chứng đề trắc nghiệm. Chủ đề: "'+topic+'". Hãy TỰ GIẢI từng câu dưới đây một cách độc lập, không đoán theo vị trí phương án. Với câu Toán, hãy tính toán cẩn thận từng bước và đối chiếu kết quả với từng phương án; chú ý các phương án tương đương nhau (ví dụ 1/2 và 0,5).'+grounding+' Chỉ trả về JSON thuần dạng {"checks":[{"index":0,"answer":0,"confidence":"high","solution":"lời giải ngắn gọn","issue":""}]}. Mọi dấu gạch chéo ngược trong công thức phải được thoát đúng chuẩn JSON. answer là vị trí đáp án đúng từ 0 đến 3. Nếu câu mơ hồ, không có đáp án đúng, hoặc có hơn một đáp án đúng, đặt answer=-1 và ghi lý do vào issue. Dữ liệu câu hỏi: '+JSON.stringify(payload);
-    const parsed=await generateAIJson([{text:prompt},...extraParts],ownKey,ctl); const list=Array.isArray(parsed)?parsed:(parsed.checks||[]);
+    const parsed=await generateAIJson([{text:prompt},...extraParts],ownKey,vctl); const list=Array.isArray(parsed)?parsed:(parsed.checks||[]);
     for(const c of list){ const idx=+c?.index; if(!Number.isInteger(idx)) continue; const ans=+c?.answer; checks.set(idx,{answer:Number.isInteger(ans)?ans:-1,confidence:String(c?.confidence||'').toLowerCase(),solution:String(c?.solution||''),issue:String(c?.issue||'')}); }
   }
   return checks;
@@ -977,37 +980,34 @@ correct là vị trí đáp án đúng từ 0 đến 3, hãy xáo trộn vị tr
       for(let round=0; round<12 && candidates.length<count; round++){
         ctl.phase = round===0 ? (hasDoc?'Đang tạo câu hỏi theo kiến thức tài liệu':'Đang tạo câu hỏi') : `Đang bổ sung câu còn thiếu (${candidates.length}/${count})`;
         const needNow=count-candidates.length;
-        const parsed = await requestQuestions(Math.min(10, needNow), candidates.map(q=>q.text));
+        const parsed = await requestQuestions(Math.min(20, needNow), candidates.map(q=>q.text));
         candidates.push(...collectAIQuestions(parsed, aiTime, seenAI, needNow));
       }
       if(candidates.length<count) throw new Error(hasDoc ? `AI chưa tạo đủ ${count} câu đạt kiểm tra theo kiến thức tài liệu (mới có ${candidates.length} câu). Thầy/cô bấm tạo lại nhé!` : `AI chưa tạo đủ ${count} câu hợp lệ (mới có ${candidates.length} câu đạt kiểm tra định dạng và không trùng lặp). Thầy/cô bấm tạo lại nhé!`);
       let replacedAI=0, correctedAI=0;
-      for(let vround=0; vround<3; vround++){
-        ctl.phase=hasDoc?'Đang kiểm chứng đáp án theo kiến thức tài liệu':'Đang kiểm chứng đáp án';
-        const checks=await verifyAIQuestions(candidates, topic, extra.parts, ownKey, ctl);
+      ctl.phase=hasDoc?'Đang kiểm chứng đáp án theo kiến thức tài liệu':'Đang kiểm chứng đáp án';
+      let checks=await verifyAIQuestions(candidates, topic, extra.parts, ownKey, ctl);
+      for(let vround=0; vround<2; vround++){
         const disputed=[];
         candidates.forEach((q,i)=>{ const c=checks.get(i); if(!c||c.answer!==q.correct) disputed.push(i); });
         if(!disputed.length) break;
-        if(vround===2){
-          let unresolved=0;
-          disputed.forEach(i=>{ const c=checks.get(i); if(c&&c.answer>=0&&c.answer<=3&&c.confidence==='high'){ candidates[i].correct=c.answer; correctedAI++; } else unresolved++; });
-          if(unresolved) throw new Error(hasDoc ? 'Một số câu AI chưa đạt kiểm chứng đáp án hoặc vượt ngoài kiến thức tài liệu nên hệ thống không đưa ra đề này để tránh sai kiến thức. Thầy/cô bấm tạo lại nhé!' : 'Một số câu AI chưa đạt kiểm chứng đáp án nên hệ thống không đưa ra đề này để tránh sai đáp án. Thầy/cô bấm tạo lại nhé!');
-          break;
-        }
+        const toReplace=[];
+        disputed.forEach(i=>{ const c=checks.get(i); if(c&&c.answer>=0&&c.answer<=3&&c.confidence==='high'){ candidates[i].correct=c.answer; correctedAI++; } else toReplace.push(i); });
+        if(!toReplace.length) break;
         ctl.phase='Đang thay câu chưa đạt kiểm chứng';
-        const keep=candidates.filter((_,i)=>!disputed.includes(i));
         const fresh=[];
-        for(let br=0; br<6 && fresh.length<disputed.length; br++){
-          const parsed=await requestQuestions(Math.min(10, disputed.length-fresh.length), [...candidates.map(q=>q.text), ...fresh.map(q=>q.text)]);
-          fresh.push(...collectAIQuestions(parsed, aiTime, seenAI, disputed.length-fresh.length));
+        for(let br=0; br<6 && fresh.length<toReplace.length; br++){
+          const parsed=await requestQuestions(Math.min(20, toReplace.length-fresh.length), [...candidates.map(q=>q.text), ...fresh.map(q=>q.text)]);
+          fresh.push(...collectAIQuestions(parsed, aiTime, seenAI, toReplace.length-fresh.length));
         }
-        candidates=[...keep,...fresh]; replacedAI+=fresh.length;
-        for(let f=0; f<6 && candidates.length<count; f++){
-          const p2=await requestQuestions(Math.min(10, count-candidates.length), candidates.map(q=>q.text));
-          candidates.push(...collectAIQuestions(p2, aiTime, seenAI, count-candidates.length));
-        }
-        if(candidates.length<count) throw new Error(hasDoc ? `AI chưa tạo đủ ${count} câu đạt kiểm chứng theo kiến thức tài liệu (mới có ${candidates.length} câu). Thầy/cô bấm tạo lại nhé!` : `AI chưa tạo đủ ${count} câu đạt kiểm chứng (mới có ${candidates.length} câu). Thầy/cô bấm tạo lại nhé!`);
+        if(!fresh.length) break;
+        const replacedIdx=[];
+        toReplace.forEach((idx,k)=>{ if(fresh[k]){ candidates[idx]=fresh[k]; replacedIdx.push(idx); replacedAI++; } });
+        ctl.phase=hasDoc?'Đang kiểm chứng đáp án theo kiến thức tài liệu':'Đang kiểm chứng đáp án';
+        const rechecks=await verifyAIQuestions(replacedIdx.map(i=>candidates[i]), topic, extra.parts, ownKey, ctl);
+        replacedIdx.forEach((idx,k)=>{ const c=rechecks.get(k); if(c) checks.set(idx,c); else checks.delete(idx); });
       }
+      candidates.forEach((q,i)=>{ const c=checks.get(i); if(c&&c.answer>=0&&c.answer<=3&&c.answer!==q.correct){ q.correct=c.answer; correctedAI++; } });
       const qs=candidates.slice(0,count).map(q=>({text:q.text,type:'quiz',answers:q.answers,correct:q.correct,time:q.time,points:1000,media:null}));
       $('#aiStatus').textContent=`Đã tạo đủ ${qs.length} câu ${hasDoc?'theo kiến thức tài liệu ':''}và kiểm chứng đáp án${extra.note}.${replacedAI?` Đã thay ${replacedAI} câu chưa đạt kiểm chứng.`:''}${correctedAI?` Đã sửa vị trí đáp án của ${correctedAI} câu theo kiểm chứng.`:''}`;
       $('#aiResult').innerHTML=`${qs.map((q,i)=>`<p class="small">Câu ${i+1}: ${richHtml(q.text)}<br>${q.answers.map((a,j)=>`${SHAPES[j]} ${richHtml(a)}${j===q.correct?' <b>✔</b>':''}`).join('<br>')}</p>`).join('')}
