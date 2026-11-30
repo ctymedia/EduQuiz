@@ -1,41 +1,250 @@
 rules_version = '2';
-// EduQuiz — Luật truy cập Firestore (bản có thành viên, gói, kho API key, lớp học)
-// Tầng Firestore mở đọc/ghi để học sinh vào bằng PIN và trang tĩnh vận hành;
-// việc chặn tài khoản chưa duyệt / đã chặn / hết hạn và giới hạn theo gói
-// được thực thi trong app.js. KHÔNG lưu thông tin nhạy cảm ngoài API key
-// Gemini trong collection apiKeys (chỉ admin xem được trong giao diện,
-// nhưng về kỹ thuật vẫn đọc được ở tầng dữ liệu — cân nhắc khi dùng chung).
+// PCQuiz — Luật truy cập Firestore giai đoạn 1 (siết quyền dữ liệu giáo viên/admin)
+// - Hồ sơ/thiết bị: chỉ chủ tài khoản hoặc admin.
+// - Bộ đề/lớp/cuộc thi: giáo viên đã duyệt chỉ truy cập dữ liệu của mình (ownerUid); admin thấy tất cả.
+// - Học sinh vẫn vào phòng bằng mã không cần tài khoản: đọc đúng phiên/cuộc thi theo mã, tạo người chơi/kết quả mới.
+// - Kho API key: chỉ admin hoặc giáo viên có quyền systemKeys mới đọc được; giáo viên chỉ thêm/sửa trạng thái key của mình.
+// - Gói/cài đặt trang: đọc từng mục công khai để trang khởi động; chỉ admin ghi.
+// LƯU Ý: publish bản luật này trên Firebase Console CHỈ SAU KHI mã app.js tương thích đã lên trang trực tiếp.
 service cloud.firestore {
   match /databases/{database}/documents {
-    match /quizzes/{id} {
-      allow read, write: if true;
+
+    function signedIn() { return request.auth != null; }
+    function uid() { return request.auth.uid; }
+    function profilePath() { return /databases/$(database)/documents/users/$(request.auth.uid); }
+    function hasProfile() { return signedIn() && exists(profilePath()); }
+    function profile() { return get(profilePath()).data; }
+    function isAdmin() { return hasProfile() && profile().role == 'admin'; }
+    function notExpired(p) {
+      return !('expiresAt' in p) ? true
+        : (p.expiresAt == null || (p.expiresAt is number && p.expiresAt > request.time.toMillis()));
     }
-    match /sessions/{pin} {
-      allow read, write: if true;
-      match /players/{playerId} {
-        allow read, write: if true;
-      }
+    function isApproved() {
+      return hasProfile() && profile().status == 'approved' && notExpired(profile());
     }
-    match /users/{uid} {
-      allow read, write: if true;
+    function planAllowsSystemKeys() {
+      let p = profile();
+      let pd = exists(/databases/$(database)/documents/plans/$(p.plan))
+        ? get(/databases/$(database)/documents/plans/$(p.plan)).data
+        : {};
+      let pf = ('features' in pd) ? pd.features : {};
+      return ('systemKeys' in pf)
+        ? (pf.systemKeys == 1 || pf.systemKeys == true)
+        : (p.plan == 'ultra' || p.plan == 'admin');
+    }
+    function userAllowsSystemKeys() {
+      let p = profile();
+      return ('features' in p)
+        ? (('systemKeys' in p.features) ? p.features.systemKeys != false : true)
+        : true;
+    }
+    function hasSystemKeys() {
+      return isAdmin() || (isApproved() && userAllowsSystemKeys() && planAllowsSystemKeys());
+    }
+    function regFree() {
+      return exists(/databases/$(database)/documents/plans/siteSettings)
+        && get(/databases/$(database)/documents/plans/siteSettings).data.regFree == true;
+    }
+    function bootstrapClaim() {
+      return !exists(/databases/$(database)/documents/plans/bootstrap)
+        && existsAfter(/databases/$(database)/documents/plans/bootstrap)
+        && getAfter(/databases/$(database)/documents/plans/bootstrap).data.uid == uid();
+    }
+    function validNewProfile() {
+      let d = request.resource.data;
+      return d.email == request.auth.token.email
+        && d.displayName is string && d.displayName.size() >= 1 && d.displayName.size() <= 100
+        && d.plan == 'free'
+        && d.features is map
+        && d.createdAt is number
+        && (
+          (d.role == 'teacher' && (d.status == 'pending' || (d.status == 'approved' && regFree())))
+          || (d.role == 'admin' && d.status == 'approved'
+              && (request.auth.token.email == 'ctymedialab@gmail.com' || bootstrapClaim()))
+        );
+    }
+    function contestData(code) {
+      return get(/databases/$(database)/documents/contests/$(code)).data;
+    }
+    function validResult(code) {
+      let ct = contestData(code);
+      let r = request.resource.data;
+      let maxScore = (('mode' in ct) && ct.mode == 'homework')
+        ? ((('totalPoints' in ct) && ct.totalPoints is number) ? ct.totalPoints : 100)
+        : ct.questions.size() * 2000;
+      let finishOk = (('mode' in ct) && ct.mode == 'homework')
+        ? (r.finishedAt <= r.startedAt + ((('totalMinutes' in ct) && ct.totalMinutes is number) ? ct.totalMinutes * 60000 : 2700000) + 600000)
+        : (r.finishedAt <= ct.endAt + 21600000);
+      return r.name is string && r.name.size() >= 1 && r.name.size() <= 100
+        && r.nameKey is string && r.nameKey.size() >= 1 && r.nameKey.size() <= 100
+        && r.score is number && r.score >= 0 && r.score <= maxScore + 1
+        && r.total is number && r.total >= 1 && r.total <= ct.questions.size()
+        && r.correctCount is number && r.correctCount >= 0 && r.correctCount <= r.total
+        && r.cheatCount is number && r.cheatCount >= 0 && r.cheatCount <= 1000
+        && r.attempt is number && r.attempt >= 1
+        && r.startedAt is number && r.finishedAt is number
+        && r.startedAt >= ct.startAt - 120000 && r.startedAt <= ct.endAt
+        && r.finishedAt >= r.startedAt && finishOk
+        && r.answers is list && r.answers.size() <= r.total;
+    }
+    function sessionData(pin) {
+      return get(/databases/$(database)/documents/sessions/$(pin)).data;
+    }
+    function validPlayer() {
+      let d = request.resource.data;
+      return d.nickname is string && d.nickname.size() >= 1 && d.nickname.size() <= 50
+        && d.score == 0 && d.streak == 0 && d.cheatCount == 0
+        && d.answers is map && d.answers.size() == 0
+        && d.joinedAt is number;
+    }
+
+    // ---------- Hồ sơ giáo viên + thiết bị ----------
+    match /users/{userId} {
+      allow get: if isAdmin() || (signedIn() && uid() == userId);
+      allow list: if isAdmin();
+      allow create: if signedIn() && uid() == userId && validNewProfile();
+      allow update: if isAdmin()
+        || (signedIn() && uid() == userId
+            && request.resource.data.diff(resource.data).affectedKeys()
+                 .hasOnly(['lastLoginAt', 'avatar', 'forcePwChange']));
+      allow delete: if isAdmin();
+
       match /devices/{deviceId} {
-        allow read, write: if true;
+        allow get, list: if isAdmin() || (signedIn() && uid() == userId);
+        allow create, update: if signedIn() && uid() == userId;
+        allow delete: if isAdmin() || (signedIn() && uid() == userId);
       }
     }
-    match /apiKeys/{id} {
-      allow read, write: if true;
+
+    // ---------- Bộ đề ----------
+    match /quizzes/{quizId} {
+      allow get: if isAdmin() || (isApproved() && resource.data.ownerUid == uid());
+      allow list: if isAdmin() || (isApproved() && resource.data.ownerUid == uid());
+      allow create: if isApproved()
+        && request.resource.data.ownerUid == uid()
+        && request.resource.data.ownerEmail == request.auth.token.email
+        && request.resource.data.title is string
+        && request.resource.data.questions is list
+        && request.resource.data.questions.size() >= 1;
+      allow update: if isAdmin()
+        || (isApproved() && resource.data.ownerUid == uid()
+            && request.resource.data.ownerUid == resource.data.ownerUid);
+      allow delete: if isAdmin() || (isApproved() && resource.data.ownerUid == uid());
     }
-    match /plans/{id} {
-      allow read, write: if true;
+
+    // ---------- Lớp học ----------
+    // Đọc từng lớp theo ID được mở để học sinh chọn lớp/tên ở cổng vào phòng thi;
+    // liệt kê lớp vẫn bị cấm với người thường.
+    match /classes/{classId} {
+      allow get: if true;
+      allow list: if isAdmin() || (isApproved() && resource.data.ownerUid == uid());
+      allow create: if isApproved()
+        && request.resource.data.ownerUid == uid()
+        && request.resource.data.ownerEmail == request.auth.token.email
+        && request.resource.data.name is string
+        && request.resource.data.members is list;
+      allow update: if isAdmin()
+        || (isApproved() && resource.data.ownerUid == uid()
+            && request.resource.data.ownerUid == resource.data.ownerUid);
+      allow delete: if isAdmin() || (isApproved() && resource.data.ownerUid == uid());
     }
-    match /classes/{id} {
-      allow read, write: if true;
-    }
+
+    // ---------- Cuộc thi / bài tập + kết quả ----------
     match /contests/{code} {
-      allow read, write: if true;
+      allow get: if true;
+      allow list: if isAdmin() || (isApproved() && resource.data.ownerUid == uid());
+      allow create: if isApproved()
+        && request.resource.data.ownerUid == uid()
+        && request.resource.data.ownerEmail == request.auth.token.email
+        && request.resource.data.questions is list
+        && request.resource.data.questions.size() >= 1;
+      allow update: if isAdmin()
+        || (isApproved() && resource.data.ownerUid == uid()
+            && request.resource.data.ownerUid == resource.data.ownerUid);
+      allow delete: if isAdmin() || (isApproved() && resource.data.ownerUid == uid());
+
       match /results/{resultId} {
-        allow read, write: if true;
+        // Giai đoạn 1: học sinh cần đếm lượt làm/xếp hạng trong đúng mã cuộc thi;
+        // tính toàn vẹn được bảo vệ (chỉ tạo mới), riêng tư tuyệt đối thuộc giai đoạn 2.
+        allow get, list: if exists(/databases/$(database)/documents/contests/$(code));
+        allow create: if validResult(code);
+        allow update, delete: if isAdmin()
+          || (isApproved() && contestData(code).ownerUid == uid());
       }
+    }
+
+    // ---------- Phòng trực tiếp + người chơi ----------
+    match /sessions/{pin} {
+      allow get: if true;
+      allow list: if false;
+      allow create: if isApproved() && request.resource.data.hostUid == uid();
+      allow update: if isAdmin()
+        || (isApproved() && resource.data.hostUid == uid()
+            && request.resource.data.hostUid == resource.data.hostUid);
+      allow delete: if isAdmin()
+        || (isApproved() && (resource.data.hostUid == uid()
+            || resource.data.status in ['closed', 'finished']));
+
+      match /players/{playerId} {
+        allow get, list: if exists(/databases/$(database)/documents/sessions/$(pin));
+        allow create: if sessionData(pin).status in ['lobby', 'playing', 'showing_answer', 'leaderboard']
+          && validPlayer();
+        allow update: if exists(/databases/$(database)/documents/sessions/$(pin))
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['score', 'streak', 'answers', 'cheatCount', 'cheats'])
+          && request.resource.data.score is number
+          && request.resource.data.score >= 0 && request.resource.data.score <= 1000000
+          && request.resource.data.cheatCount is number
+          && request.resource.data.cheatCount >= 0 && request.resource.data.cheatCount <= 1000;
+        allow delete: if isAdmin()
+          || (isApproved() && (sessionData(pin).hostUid == uid()
+              || sessionData(pin).status in ['closed', 'finished']));
+      }
+    }
+
+    // ---------- Kho API key hệ thống ----------
+    match /apiKeys/{keyId} {
+      allow get: if isAdmin() || hasSystemKeys()
+        || (isApproved() && resource.data.addedByUid == uid());
+      allow list: if isAdmin() || hasSystemKeys()
+        || (isApproved() && resource.data.addedByUid == uid());
+      allow create: if isApproved()
+        && request.resource.data.addedByUid == uid()
+        && request.resource.data.key is string
+        && request.resource.data.key.size() >= 10
+        && request.resource.data.status == 'ready';
+      allow update: if (isAdmin() || hasSystemKeys()
+          || (isApproved() && resource.data.addedByUid == uid()))
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['status', 'lastUsedAt', 'lastError'])
+        && request.resource.data.key == resource.data.key;
+      allow delete: if isAdmin() || (isApproved() && resource.data.addedByUid == uid());
+    }
+
+    // ---------- Gói thành viên, cài đặt trang, dấu mốc hệ thống ----------
+    match /plans/{planId} {
+      allow get: if planId in ['free', 'pro', 'ultra', 'admin', 'custom', 'siteSettings', 'bootstrap']
+        || planId.matches('^(regdev|regip|pwreset)_.*');
+      allow list: if isAdmin();
+      allow create: if (isAdmin() && planId in ['free', 'pro', 'ultra', 'admin', 'custom', 'siteSettings'])
+        || (planId == 'bootstrap' && signedIn()
+            && request.resource.data.uid == uid()
+            && (isAdmin()
+                || (existsAfter(/databases/$(database)/documents/users/$(uid()))
+                    && getAfter(/databases/$(database)/documents/users/$(uid())).data.role == 'admin')))
+        || (planId.matches('^regdev_.*') && signedIn()
+            && request.resource.data.keys().hasOnly(['at'])
+            && request.resource.data.at is number)
+        || (planId.matches('^regip_.*') && signedIn()
+            && request.resource.data.keys().hasOnly(['at'])
+            && request.resource.data.at is number)
+        || (planId.matches('^pwreset_.*')
+            && request.resource.data.keys().hasOnly(['at'])
+            && request.resource.data.at is number);
+      allow update: if isAdmin()
+        && planId in ['free', 'pro', 'ultra', 'admin', 'custom', 'siteSettings', 'bootstrap'];
+      allow delete: if isAdmin()
+        || (signedIn() && planId.matches('^pwreset_.*'));
     }
   }
 }

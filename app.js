@@ -93,7 +93,7 @@ function openMathEditor(){
 }
 
 // Gói + quyền hiệu lực: admin = tất cả; còn lại = giao của quyền cá nhân và quyền của gói
-async function loadPlans(){ if (DEMO) return; try{ const s=await F.getDocs(F.collection(db,'plans')); s.docs.forEach(d=>{ if(plans[d.id]){ const data=d.data(); plans[d.id]={...plans[d.id],...data, features:{...plans[d.id].features,...(data.features||{})}, limits:{...plans[d.id].limits,...(data.limits||{})}}; } }); }catch{} }
+async function loadPlans(){ if (DEMO) return; try{ await Promise.all(Object.keys(PLAN_DEFAULTS).map(async id=>{ try{ const d=await F.getDoc(F.doc(db,'plans',id)); if(d.exists()){ const data=d.data(); plans[id]={...plans[id],...data, features:{...plans[id].features,...(data.features||{})}, limits:{...plans[id].limits,...(data.limits||{})}}; } }catch{} })); }catch{} }
 const myPlan = () => plans[me?.plan||'free'] || plans.free;
 const can = f => { if(!me) return false; if(me.role==='admin') return true; if(me.features?.[f]===false) return false; const pf=myPlan().features; return !(pf && (pf[f]===0||pf[f]===false)); };
 const limit = k => me?.role==='admin' ? 0 : (myPlan().limits?.[k] ?? 0); // 0 = không giới hạn
@@ -132,8 +132,9 @@ async function init(){
       if (!fd.match && fd.count >= devLimit){ await A.signOut(auth); me=null; paintAuth(); alert(`Tài khoản này đã đăng nhập trên tối đa ${devLimit} thiết bị (giới hạn của gói ${myPlan().name}, mỗi thiết bị được nhận diện bằng một ID riêng). Thầy/cô hãy đăng xuất ở một thiết bị cũ, hoặc liên hệ admin để nâng giới hạn nhé.`); renderHome(); return; } }
     await F.updateDoc(F.doc(db,'users',user.uid), { lastLoginAt: Date.now() });
     await registerDevice(me.uid);
+    if (me.role==='admin') ensureAdminBootstrapAndMigrate().catch(()=>{});
     paintAuth();
-    if (!me.forcePwChange){ try{ const mk=await F.getDoc(F.doc(db,'plans','pwreset_'+(me.email||'').toLowerCase().replace(/[^a-z0-9]/g,'_'))); if (mk.exists()){ await F.updateDoc(F.doc(db,'users',user.uid),{forcePwChange:true}); me.forcePwChange=true; F.deleteDoc(mk.ref).catch(()=>{}); } }catch{} }
+    if (!me.forcePwChange){ try{ const mk=await F.getDoc(F.doc(db,'plans','pwreset_'+await markerHash(me.email||''))); if (mk.exists()){ await F.updateDoc(F.doc(db,'users',user.uid),{forcePwChange:true}); me.forcePwChange=true; F.deleteDoc(mk.ref).catch(()=>{}); } }catch{} }
     if (me.forcePwChange){ renderChangePassword(true); return; } renderHome(); if(!maybeDeepLink()) maybeResumeLive();
   });
   renderHome();
@@ -146,9 +147,24 @@ function deviceName(){ const ua=navigator.userAgent; let os='Thiết bị khác'
   if (/Edg\//.test(ua)) br=' • Edge'; else if (/Chrome\//.test(ua)) br=' • Chrome'; else if (/Firefox\//.test(ua)) br=' • Firefox'; else if (/Safari\//.test(ua)) br=' • Safari';
   return os+br; }
 async function getIP(){ try{ const ctl=new AbortController(); setTimeout(()=>ctl.abort(),3000); const r=await fetch('https://api.ipify.org?format=json',{signal:ctl.signal}); const j=await r.json(); return j.ip||'Không rõ'; }catch{ return 'Không rõ'; } }
+async function markerHash(v){ const t=String(v||'').trim().toLowerCase(); try{ const buf=await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t)); return [...new Uint8Array(buf)].map(b=>b.toString(16).padStart(2,'0')).join('').slice(0,32); }catch{ let h=0; for(let i=0;i<t.length;i++) h=((h*31)+t.charCodeAt(i))>>>0; return 'h'+h.toString(16); } }
 async function findMyDevice(uid){ // Nhan dien thiet bi bang ID rieng luu tren chinh thiet bi do: doi IP van la 1 thiet bi
   const ds=await F.getDocs(F.collection(db,'users',uid,'devices')); const lid=localStorage.getItem('eq_device_id'); let match=null;
   ds.forEach(d=>{ if(d.id===lid) match={id:d.id, ...d.data()}; }); return { count: ds.size, match }; }
+async function ensureAdminBootstrapAndMigrate(){
+  if (DEMO || window.__eqAdminMig) return; window.__eqAdminMig=true;
+  try{ const b=await F.getDoc(F.doc(db,'plans','bootstrap')); if(!b.exists()) await F.setDoc(F.doc(db,'plans','bootstrap'),{uid:me.uid,email:me.email||'',at:Date.now()}); }catch{}
+  try{
+    const us=await F.getDocs(F.collection(db,'users')); const byEmail=new Map();
+    us.docs.forEach(d=>{ const e=String(d.data().email||'').toLowerCase(); if(e) byEmail.set(e,d.id); });
+    let changed=false;
+    const fixList=async (coll, list)=>{ for(const it of list){ const em=String(it.ownerEmail||'').toLowerCase(); if(!it.ownerUid && em && byEmail.has(em)){ await F.updateDoc(F.doc(db,coll,it.id||it.code),{ownerUid:byEmail.get(em)}); changed=true; } } };
+    await fixList('quizzes', await store.listQuizzes());
+    await fixList('classes', await store.listClasses());
+    await fixList('contests', await contestList());
+    if(changed) bustCache();
+  }catch{}
+}
 async function registerDevice(uid){ let id=localStorage.getItem('eq_device_id'); if(!id){ id='dev'+Date.now()+Math.floor(Math.random()*99999); localStorage.setItem('eq_device_id',id); }
   const ref=F.doc(db,'users',uid,'devices',id); const old=await F.getDoc(ref); const ip=await getIP();
   const prev=(old.exists()&&Array.isArray(old.data().logins))?old.data().logins:[];
@@ -269,7 +285,7 @@ function renderRegister(msg){
     const st2 = window.__siteSettings||{};
     if (st2.regLock) return renderRegister();
     const devId = myDeviceId(); const ip = await getIP();
-    const ipKey = (ip && ip!=='Không rõ') ? 'regip_' + String(ip).replace(/[^0-9a-fA-F]/g,'_') : '';
+    const ipKey = (ip && ip!=='Không rõ') ? 'regip_' + await markerHash(ip) : '';
     const devDoc = await F.getDoc(F.doc(db,'plans','regdev_'+devId));
     const ipDoc = ipKey ? await F.getDoc(F.doc(db,'plans',ipKey)) : null;
     if (devDoc.exists() || (ipDoc && ipDoc.exists())){
@@ -277,11 +293,13 @@ function renderRegister(msg){
       $('#spamContact').onclick=()=>renderContact(); $('#spamHome').onclick=e=>{e.preventDefault();renderHome();}; return; }
     window.__registering=true;
     try{ const cred=await A.createUserWithEmailAndPassword(auth,email,pass);
-      const admins=await F.getDocs(F.query(F.collection(db,'users'),F.where('role','==','admin'),F.limit(1)));
-      const isFirstAdmin = admins.empty || ADMIN_EMAILS.includes(email.toLowerCase());
-      await F.setDoc(F.doc(db,'users',cred.user.uid),{ email, displayName:name, role:isFirstAdmin?'admin':'teacher', status:(isFirstAdmin||st2.regFree)?'approved':'pending',
-        plan:'free', features:defaultFeatures(), expiresAt:isFirstAdmin?null:Date.now()+365*24*3600*1000, createdAt:Date.now(), lastLoginAt:0 });
-      try{ await F.setDoc(F.doc(db,'plans','regdev_'+devId),{ email, ip, at:Date.now() }); if(ipKey) await F.setDoc(F.doc(db,'plans',ipKey),{ email, device:devId, at:Date.now() }); }catch{}
+      let bootExists=false; try{ bootExists=(await F.getDoc(F.doc(db,'plans','bootstrap'))).exists(); }catch{}
+      const isFirstAdmin = !bootExists || ADMIN_EMAILS.includes(email.toLowerCase());
+      const profile={ email, displayName:name, role:isFirstAdmin?'admin':'teacher', status:(isFirstAdmin||st2.regFree)?'approved':'pending',
+        plan:'free', features:defaultFeatures(), expiresAt:isFirstAdmin?null:Date.now()+365*24*3600*1000, createdAt:Date.now(), lastLoginAt:0 };
+      if (isFirstAdmin && !bootExists){ const batch=F.writeBatch(db); batch.set(F.doc(db,'users',cred.user.uid),profile); batch.set(F.doc(db,'plans','bootstrap'),{uid:cred.user.uid,email,at:Date.now()}); await batch.commit(); }
+      else await F.setDoc(F.doc(db,'users',cred.user.uid),profile);
+      try{ await F.setDoc(F.doc(db,'plans','regdev_'+devId),{ at:Date.now() }); if(ipKey) await F.setDoc(F.doc(db,'plans',ipKey),{ at:Date.now() }); }catch{}
       window.__regMsg = (isFirstAdmin?'Đăng ký thành công! Đây là tài khoản admin đầu tiên nên đã được duyệt sẵn — thầy/cô đăng nhập luôn nhé.':(st2.regFree?'Đăng ký thành công! Hệ thống đang mở đăng ký tự do nên tài khoản dùng được ngay với gói Free — thầy/cô đăng nhập luôn nhé.':'Đăng ký thành công! Tài khoản đang chờ admin phê duyệt. Khi được duyệt, tài khoản tự động dùng gói Free.'));
       window.__registering=false;
       await A.signOut(auth);
@@ -302,7 +320,7 @@ function renderLogin(msg){
   $('#forgotSend').onclick=async()=>{ const email=($('#fe').value.trim()||$('#le').value.trim()); if(!email) return alert('Thầy/cô nhập email tài khoản nhé!');
     if(DEMO) return alert('Bản demo chưa nối Firebase.');
     try{ await A.sendPasswordResetEmail(auth,email);
-      try{ await F.setDoc(F.doc(db,'plans','pwreset_'+email.toLowerCase().replace(/[^a-z0-9]/g,'_')), { email, at:Date.now() }); }catch{}
+      try{ await F.setDoc(F.doc(db,'plans','pwreset_'+await markerHash(email)), { at:Date.now() }); }catch{}
       $('#forgotMsg').textContent='✔ Đã gửi email đặt lại mật khẩu tới '+email+'. Thầy/cô mở email và bấm vào liên kết trong thư để đặt lại mật khẩu nhé.';
     }catch(e){ alert('Chưa gửi được email: '+(e.code==='auth/user-not-found'?'Email này chưa được đăng ký.':e.message)); } };
   $('#doLogin').onclick=async()=>{ const email=$('#le').value.trim(), pass=$('#lp').value;
@@ -322,11 +340,9 @@ const store = {
   async listQuizzes(){ if(DEMO) return JSON.parse(localStorage.getItem('eq_quizzes')||'[]');
     const ck=(me?.uid||'')+'|'+(me?.role||''); if(__cache.quizzes && __cache.key===ck && Date.now()-__cache.quizzesAt<60000) return __cache.quizzes;
     let out;
-    if(me?.role==='admin' || !me?.uid){ const s=await F.getDocs(F.query(F.collection(db,'quizzes'),F.orderBy('createdAt','desc'))); out=s.docs.map(d=>({id:d.id,...d.data()})); }
-    else { const col=F.collection(db,'quizzes'); const byId=new Map();
-      for(const val of [me.uid,'']){ try{ const s=await F.getDocs(F.query(col,F.where('ownerUid','==',val))); s.docs.forEach(d=>byId.set(d.id,{id:d.id,...d.data()})); }catch{} }
-      out=[...byId.values()];
-      if(!out.length){ const s=await F.getDocs(F.query(col,F.orderBy('createdAt','desc'))); out=s.docs.map(d=>({id:d.id,...d.data()})); }
+    if(me?.role==='admin'){ const s=await F.getDocs(F.query(F.collection(db,'quizzes'),F.orderBy('createdAt','desc'))); out=s.docs.map(d=>({id:d.id,...d.data()})); }
+    else if(!me?.uid){ out=[]; }
+    else { const s=await F.getDocs(F.query(F.collection(db,'quizzes'),F.where('ownerUid','==',me.uid))); out=s.docs.map(d=>({id:d.id,...d.data()}));
       const ts=q=>q.createdAt?.seconds? q.createdAt.seconds*1000 : (typeof q.createdAt==='number'? q.createdAt : 0);
       out.sort((a,b)=>ts(b)-ts(a)); }
     __cache.key=ck; __cache.quizzes=out; __cache.quizzesAt=Date.now(); return out; },
@@ -357,7 +373,7 @@ const store = {
     const s=await F.getDoc(F.doc(db,'sessions',pin)); return s.exists()?s.data():null; },
   async setSession(pin,patch){ if(DEMO){ const cur=await this.getSession(pin); localStorage.setItem('eq_session_'+pin,JSON.stringify({...cur,...patch})); window.dispatchEvent(new Event('eq-change')); }
     else await F.updateDoc(F.doc(db,'sessions',pin),patch); },
-  async join(pin,nickname,avatar){ const id='p'+Date.now()+Math.floor(Math.random()*999); const p={nickname,avatar:avatar||'🙂',score:0,streak:0,answers:{},cheatCount:0,cheats:{},joinedAt:Date.now()};
+  async join(pin,nickname,avatar){ const id='p'+(crypto.randomUUID?crypto.randomUUID().replace(/-/g,'').slice(0,24):Date.now().toString(36)+Math.random().toString(36).slice(2,14)); const p={nickname,avatar:avatar||'🙂',score:0,streak:0,answers:{},cheatCount:0,cheats:{},joinedAt:Date.now()};
     if(DEMO){ const arr=JSON.parse(localStorage.getItem('eq_players_'+pin)||'[]'); arr.push({id,...p}); localStorage.setItem('eq_players_'+pin,JSON.stringify(arr)); window.dispatchEvent(new Event('eq-change')); }
     else await F.setDoc(F.doc(db,'sessions',pin,'players',id),p); return id; },
   async listPlayers(pin){ if(DEMO) return JSON.parse(localStorage.getItem('eq_players_'+pin)||'[]');
@@ -381,23 +397,17 @@ const store = {
   async listClasses(){ if(DEMO) return JSON.parse(localStorage.getItem('eq_classes')||'[]');
     const ck=(me?.uid||'')+'|'+(me?.role||''); if(__cache.classes && __cache.key===ck && Date.now()-__cache.classesAt<60000) return __cache.classes;
     let out;
-    if(me?.role==='admin' || !me?.uid){ const s=await F.getDocs(F.collection(db,'classes')); out=s.docs.map(d=>({id:d.id,...d.data()})); }
-    else { const col=F.collection(db,'classes'); const byId=new Map();
-      for(const val of [me.uid,'']){ try{ const s=await F.getDocs(F.query(col,F.where('ownerUid','==',val))); s.docs.forEach(d=>byId.set(d.id,{id:d.id,...d.data()})); }catch{} }
-      out=[...byId.values()];
-      if(!out.length){ const s=await F.getDocs(col); out=s.docs.map(d=>({id:d.id,...d.data()})); } }
+    if(me?.role==='admin'){ const s=await F.getDocs(F.collection(db,'classes')); out=s.docs.map(d=>({id:d.id,...d.data()})); }
+    else if(!me?.uid){ out=[]; }
+    else { const s=await F.getDocs(F.query(F.collection(db,'classes'),F.where('ownerUid','==',me.uid))); out=s.docs.map(d=>({id:d.id,...d.data()})); }
     __cache.key=ck; __cache.classes=out; __cache.classesAt=Date.now(); return out; },
+  async getClass(id){ if(DEMO){ const all=await this.listClasses(); return all.find(c=>c.id===id)||null; }
+    const d=await F.getDoc(F.doc(db,'classes',id)); return d.exists()?{id:d.id,...d.data()}:null; },
   async saveClass(c){ if(DEMO){ const all=await this.listClasses(); if(c.id){ const i=all.findIndex(x=>x.id===c.id); all[i]=c; } else { c.id='c'+Date.now(); all.push(c); } localStorage.setItem('eq_classes',JSON.stringify(all)); return c.id; }
     if(c.id){ await F.updateDoc(F.doc(db,'classes',c.id),c); bustCache(); return c.id; } const r=await F.addDoc(F.collection(db,'classes'),{...c,createdAt:F.serverTimestamp()}); bustCache(); return r.id; },
   async deleteQuiz(id){ if(DEMO){ localStorage.setItem('eq_quizzes', JSON.stringify((await this.listQuizzes()).filter(x=>x.id!==id))); } else { await F.deleteDoc(F.doc(db,'quizzes',id)); bustCache(); } },
   async deleteClass(id){ if(DEMO){ localStorage.setItem('eq_classes',JSON.stringify((await this.listClasses()).filter(x=>x.id!==id))); } else { await F.deleteDoc(F.doc(db,'classes',id)); bustCache(); } }
 };
-async function listSessionsData(){
-  if(DEMO){ const out=[]; for(let i=0;i<localStorage.length;i++){ const k=localStorage.key(i); if(k?.startsWith('eq_session_')){ const pin=k.slice(11); out.push({pin, ...(JSON.parse(localStorage.getItem(k)||'{}')), players: JSON.parse(localStorage.getItem('eq_players_'+pin)||'[]')}); } } return out; }
-  const s=await F.getDocs(F.collection(db,'sessions')); const out=[];
-  for(const d of s.docs){ const ps=await F.getDocs(F.collection(db,'sessions',d.id,'players')); out.push({pin:d.id, ...d.data(), players: ps.docs.map(x=>({id:x.id,...x.data()}))}); }
-  return out.sort((a,b)=>((b.createdAt?.seconds||0)-(a.createdAt?.seconds||0)));
-}
 async function checkQuizLimits(newQuestionsCount, excludeId){
   const limQ=limit('maxQuizzes'); if(limQ>0){ const mine=(await store.listQuizzes()).filter(q=>q.ownerUid===me.uid && q.id!==excludeId); if(mine.length>=limQ) return `Gói ${myPlan().name} chỉ cho tạo tối đa ${limQ} bộ đề. Thầy/cô nâng cấp gói hoặc liên hệ admin.`; }
   const limN=limit('maxQuestions'); if(limN>0 && newQuestionsCount>limN) return `Gói ${myPlan().name} chỉ cho tối đa ${limN} câu cho 1 bộ đề (bộ này có ${newQuestionsCount} câu).`;
@@ -549,7 +559,7 @@ function renderHome(){
 // ---------- Thư viện: hiện cả danh sách câu hỏi, có nút Sửa ----------
 async function renderLibrary(){
   const all=await store.listQuizzes();
-  const qs = me?.role==='admin' ? all : all.filter(q=>!q.ownerUid||q.ownerUid===me?.uid);
+  const qs = me?.role==='admin' ? all : all.filter(q=>q.ownerUid===me?.uid);
   app.innerHTML=`<div class="card"><h1>📚 Thư viện của tôi</h1><p class="small">Gói ${esc(myPlan().name)}${limit('maxQuizzes')?` • Tối đa ${limit('maxQuizzes')} bộ đề`:''} • Đang có ${qs.length} bộ. Bấm “Xem câu hỏi” để xem nội dung, “Sửa bộ đề” để sửa câu hỏi, đáp án, media, công thức.</p>
   ${qs.length?'':'<p class="small">Chưa có bộ câu hỏi nào. Tạo mới, tải file docx, hoặc tạo bằng AI.</p>'}
   ${qs.map(q=>`<div class="card" style="background:#fafafa">${q.cover?`<img src="${q.cover}" style="width:100%;height:150px;object-fit:cover;border-radius:12px;margin-bottom:10px">`:''}<div class="row"><div class="grow"><b>${esc(q.title)}</b><br><span class="small">${esc(q.subject||'')} • ${q.questions.length} câu hỏi${q.ownerEmail?` • của ${esc(q.ownerEmail)}`:''}</span></div>
@@ -722,9 +732,8 @@ function renderImport(){
 // ---------- Kho API key hệ thống (Gemini) + xoay vòng ----------
 const maskKey = k => '...' + String(k||'').slice(-3);
 async function addKeyToPool(key, addedBy){
-  if (DEMO || !key) return null;
-  const all = await F.getDocs(F.collection(db,'apiKeys'));
-  const dup = all.docs.find(d=>d.data().key===key); if (dup) return dup.id;
+  if (DEMO || !key || !me?.uid) return null;
+  try{ const own = await F.getDocs(F.query(F.collection(db,'apiKeys'),F.where('addedByUid','==',me.uid))); const dup = own.docs.find(d=>d.data().key===key); if (dup) return dup.id; }catch{}
   const r = await F.addDoc(F.collection(db,'apiKeys'), { key, addedBy: addedBy||me?.email||'', addedByUid: me?.uid||'', addedAt: Date.now(), status:'ready', lastUsedAt:0, lastError:'' });
   return r.id;
 }
@@ -868,7 +877,7 @@ async function generateAIJson(parts, ownKey, ctl){
   }
   throw lastErr || new Error('AI trả về không đúng định dạng JSON. Thầy/cô bấm tạo lại nhé!');
 }
-const aiNormText = s => String(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
+const aiNormText = s => String(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/−/g,'-').replace(/≤/g,'<=').replace(/≥/g,'>=').replace(/≠/g,'!=').replace(/×/g,'*').replace(/÷/g,'/').replace(/[^a-z0-9<>=\-+*/.,%()!]+/g,' ').replace(/\s*([<>=\-+*/.,%()!])\s*/g,'$1').replace(/\s+/g,' ').trim();
 function aiNumericValue(s){
   let t=String(s||'').trim().replace(/\$/g,'').replace(/\s+/g,'');
   if(!t) return null;
@@ -916,6 +925,28 @@ async function verifyAIQuestions(qs,topic,extraParts,ownKey,ctl){
   return checks;
 }
 
+function parseGeminiText(raw, time){
+  const text=String(raw||'').replace(/\r/g,'');
+  try{ const p=parseAIJson(text); const qs=collectAIQuestions(p,time||20,new Set(),200); if(qs.length) return qs; }catch{}
+  const out=[]; const seen=new Set();
+  let blocks=text.split(/(?=^\s*(?:\*\*)?\s*Câu\s*\d+\s*[:.)])/im).filter(b=>/Câu\s*\d+/i.test(b));
+  if(!blocks.length) blocks=text.split(/(?=^\s*\d+\s*[.)]\s)/m).filter(b=>/[A-D]\s*[.)]/.test(b));
+  const findOpt=(b,letter,from)=>{ const re=new RegExp('(?:^|\\n|\\s)(?:\\*\\*)?'+letter+'\\s*[.)]\\s*(?:\\*\\*)?\\s*','g'); re.lastIndex=from; const m=re.exec(b); return m?{start:m.index, contentStart:m.index+m[0].length}:null; };
+  for(const b of blocks){
+    const ansMatch=b.match(/(?:Đáp án(?: đúng)?|Answer)\s*[:\-]?\s*\**\s*([A-D])/i);
+    if(!ansMatch) continue;
+    const correct='ABCD'.indexOf(ansMatch[1].toUpperCase());
+    const pos=[]; let from=0, ok=true;
+    for(const L of ['A','B','C','D']){ const pp=findOpt(b,L,from); if(!pp){ ok=false; break; } pos.push(pp); from=pp.contentStart; }
+    if(!ok) continue;
+    const qtext=b.slice(0,pos[0].start).replace(/^\s*(?:\*\*)?\s*(?:Câu\s*)?\d+\s*[:.)]\s*/i,'').replace(/\*\*/g,'').trim();
+    const answers=pos.map((pp,k)=>{ const end=k<3?pos[k+1].start:b.length; return b.slice(pp.contentStart,end).replace(/(?:Đáp án|Answer|Giải thích|Explanation|Lời giải)[\s\S]*$/i,'').replace(/\*\*/g,'').trim(); });
+    const q=normalizeAIQuestion({text:qtext,answers,correct},time||20);
+    if(!q) continue; const key=aiNormText(q.text); if(seen.has(key)) continue; seen.add(key); out.push(q);
+  }
+  return out;
+}
+
 // ---------- Tạo đề bằng AI ----------
 function renderAI(){
   app.innerHTML=`<div class="card"><h1>🤖 Tạo đề bằng AI (Google Gemini)</h1>
@@ -935,6 +966,13 @@ function renderAI(){
   <p class="small">Key sẽ được lưu vào kho key chung của hệ thống để dùng chung; lần sau thầy/cô không cần nhập lại.</p>
   <button class="btn green" id="doAI">✨ Tạo câu hỏi bằng AI</button> <button class="btn red" id="aiCancel" type="button" style="display:none">⏹ Huỷ tạo</button> <span id="aiStatus" class="small"></span>
   <p class="small">Hệ thống tự kiểm tra đủ số câu, loại câu trùng hoặc lỗi định dạng và kiểm chứng đáp án (đặc biệt câu Toán) trước khi hiện đề. Nếu AI chưa đạt, hệ thống sẽ tự tạo bổ sung hoặc báo tạo lại thay vì đưa ra đề thiếu hay sai đáp án. Khi thầy/cô đính kèm tài liệu, AI học kiến thức từ tài liệu để ra đề kiểm tra đúng phần kiến thức đó; AI có thể đổi cách hỏi và vận dụng kiến thức để tạo đủ số câu yêu cầu, nhưng không đưa kiến thức ngoài tài liệu vào đề.</p>
+  <hr>
+  <h2>⚡ Tạo nhanh bằng trang Gemini</h2>
+  <p class="small">Dùng trang Gemini để tạo đề nhanh, rồi dán kết quả về đây: hệ thống đọc đề, <b>kiểm chứng đáp án</b> và lưu vào thư viện. Cách làm: 1) Bấm "Tạo prompt" rồi "Sao chép prompt". 2) Bấm "Mở Gemini", đính kèm tài liệu (nếu có) rồi dán prompt. 3) Sao chép toàn bộ kết quả của Gemini, dán vào ô dưới và bấm "Đọc đề và kiểm chứng".</p>
+  <div class="row"><button class="btn light" id="gemPromptBtn" type="button">📝 Tạo prompt</button><button class="btn light" id="gemCopy" type="button">📋 Sao chép prompt</button><a class="btn" href="https://gemini.google.com/app" target="_blank" rel="noopener">🌐 Mở Gemini</a><span class="small" id="gemMsg"></span></div>
+  <textarea id="gemPrompt" rows="5" style="width:100%" placeholder="Prompt sẽ hiện ở đây..."></textarea>
+  <textarea id="gemPaste" rows="6" style="width:100%" placeholder="Dán toàn bộ kết quả của Gemini vào đây..."></textarea>
+  <button class="btn green" id="gemParse" type="button">✅ Đọc đề và kiểm chứng</button>
   <div id="aiResult" style="margin-top:14px"></div></div>`;
   let pastedImages = aiPastedImages;
   const drawPastePrev = ()=>{ const box=$('#aiPastePrev'); if(!box) return;
@@ -947,6 +985,45 @@ function renderAI(){
   window.__eqPasteSink = f=>{ pastedImages.push(f); drawPastePrev(); };
   $('#aiPaste').addEventListener('paste', e=>{ const item=[...(e.clipboardData?.items||[])].find(x=>x.type.startsWith('image/')); if(item){ e.preventDefault(); pastedImages.push(item.getAsFile()); drawPastePrev(); } });
   $('#aiFile').addEventListener('change', ()=>{ const fs=[...$('#aiFile').files]; $('#aiFileName').innerHTML = fs.length? `📎 Đã chọn ${fs.length} tài liệu: ${fs.map(f=>`<b>${esc(f.name)}</b> (${(f.size/1024).toFixed(0)} KB)`).join(', ')}` : ''; });
+  const showAIResult=(qs, statusText)=>{
+    const title=$('#aiTopic').value.trim()||'Bộ đề AI';
+    $('#aiStatus').textContent=statusText;
+    $('#aiResult').innerHTML=`${qs.map((q,i)=>`<p class="small">Câu ${i+1}: ${richHtml(q.text)}<br>${q.answers.map((a,j)=>`${SHAPES[j]} ${richHtml(a)}${j===q.correct?' <b>✔</b>':''}`).join('<br>')}</p>`).join('')}
+      <div class="row"><button class="btn green" id="aiSave">💾 Lưu vào thư viện</button><button class="btn light" id="aiEdit">Mở trong trình tạo để sửa</button></div>`;
+    $('#aiSave').onclick=async()=>{ const chk=await checkQuizLimits(qs.length); if(chk!==true) return alert(chk);
+      await store.createQuiz({title,subject:'Tạo bằng AI',questions:qs,ownerUid:me.uid,ownerEmail:me.email}); alert('Đã lưu vào thư viện!'); renderLibrary(); };
+    $('#aiEdit').onclick=()=>renderCreate(qs, title, 'Tạo bằng AI');
+  };
+  const buildGemPrompt=()=>{
+    const topic=$('#aiTopic').value.trim()||'(chủ đề thầy/cô tự điền)';
+    const count=Math.max(1,Math.min(40,+$('#aiCount').value||10));
+    const hasFiles=($('#aiFile').files.length+pastedImages.length)>0;
+    return `Hãy đóng vai giáo viên chuyên gia và tạo đúng ${count} câu hỏi trắc nghiệm 4 phương án bằng tiếng Việt về chủ đề: "${topic}". Mức độ: ${$('#aiLevel').value}.\n${hasFiles?'Tôi sẽ đính kèm tài liệu trong cuộc trò chuyện này. Tài liệu là căn cứ kiến thức: hãy học kiến thức từ tài liệu, xác định trọng tâm và ra đề đa dạng đúng trọng tâm đó; được vận dụng kiến thức vào ví dụ/số liệu mới để đủ số câu, nhưng không đưa kiến thức ngoài tài liệu vào đề.\n':''}Mỗi câu có đúng 1 đáp án đúng và 3 phương án sai hợp lý, không tương đương đáp án đúng. Trước khi chốt đáp án, hãy tự giải từng câu thật cẩn thận (câu Toán phải tính toán đầy đủ).\nTrình bày đúng định dạng sau cho từng câu, không thêm lời dẫn:\nCâu 1: [nội dung câu hỏi]\nA. [phương án A]\nB. [phương án B]\nC. [phương án C]\nD. [phương án D]\nĐáp án: [chữ cái đáp án đúng]\nGiải thích: [lời giải ngắn gọn]\nCông thức viết dạng $...$ nếu cần.`;
+  };
+  $('#gemPromptBtn').onclick=()=>{ $('#gemPrompt').value=buildGemPrompt(); $('#gemMsg').textContent='Đã tạo prompt ✔'; };
+  $('#gemCopy').onclick=async()=>{ if(!$('#gemPrompt').value) $('#gemPrompt').value=buildGemPrompt(); try{ await navigator.clipboard.writeText($('#gemPrompt').value); $('#gemMsg').textContent='Đã sao chép prompt ✔'; }catch(e){ $('#gemPrompt').select(); $('#gemMsg').textContent='Thầy/cô bấm Ctrl+C để sao chép nhé!'; } };
+  $('#gemParse').onclick=async()=>{
+    const qs=parseGeminiText($('#gemPaste').value, +$('#aiTime').value||20);
+    if(!qs.length) return alert('Chưa đọc được câu hỏi nào. Thầy/cô kiểm tra lại kết quả đã dán (cần dạng Câu 1: ... A. ... B. ... C. ... D. ... Đáp án: ...) nhé!');
+    const topic=$('#aiTopic').value.trim()||'Bộ đề AI';
+    const requested=Math.max(1,Math.min(40,+$('#aiCount').value||10));
+    let note=`Đã đọc ${qs.length} câu từ Gemini.${qs.length<requested?` Còn thiếu ${requested-qs.length} câu so với ${requested} câu thầy/cô yêu cầu — thầy/cô yêu cầu Gemini bổ sung hoặc tự thêm câu trước khi lưu.`:''}`;
+    const ownKey=$('#aiKey').value.trim()||localStorage.getItem('eq_my_key')||'';
+    if(ownKey||can('systemKeys')||me?.role==='admin'){
+      $('#gemParse').disabled=true; $('#aiStatus').textContent='Đang kiểm chứng đáp án…';
+      try{
+        const allParts=[];
+        for (const upFile of $('#aiFile').files){ const e1=await extractFileForAI(upFile); allParts.push(...e1.parts); }
+        for (let k=0;k<pastedImages.length;k++){ const e2=await extractFileForAI(pastedImages[k]); allParts.push(...e2.parts); }
+        const checks=await verifyAIQuestions(qs, topic, allParts, ownKey, {deadline:Date.now()+180000});
+        let corr=0; const bad=[];
+        qs.forEach((q,i)=>{ const c=checks.get(i); if(c&&c.answer>=0&&c.answer<=3&&c.answer!==q.correct&&c.confidence==='high'){ q.correct=c.answer; corr++; } else if(!c||c.answer!==q.correct) bad.push(i+1); });
+        note+=` Đã kiểm chứng đáp án${corr?`, sửa ${corr} câu`:''}.${bad.length?` Câu ${bad.join(', ')} cần thầy/cô kiểm tra lại trước khi lưu.`:''}`;
+      }catch(e){ note+=' (Chưa kiểm chứng được: '+e.message+')'; }
+      $('#gemParse').disabled=false;
+    } else note+=' Thầy/cô rà soát đáp án trước khi lưu nhé!';
+    showAIResult(qs, note);
+  };
   $('#doAI').onclick=async()=>{
     const topic=$('#aiTopic').value.trim(); if(!topic) return alert('Thầy/cô nhập chủ đề trước nhé!');
     if ($('#doAI').disabled) return;
@@ -1009,12 +1086,7 @@ correct là vị trí đáp án đúng từ 0 đến 3, hãy xáo trộn vị tr
       }
       candidates.forEach((q,i)=>{ const c=checks.get(i); if(c&&c.answer>=0&&c.answer<=3&&c.answer!==q.correct){ q.correct=c.answer; correctedAI++; } });
       const qs=candidates.slice(0,count).map(q=>({text:q.text,type:'quiz',answers:q.answers,correct:q.correct,time:q.time,points:1000,media:null}));
-      $('#aiStatus').textContent=`Đã tạo đủ ${qs.length} câu ${hasDoc?'theo kiến thức tài liệu ':''}và kiểm chứng đáp án${extra.note}.${replacedAI?` Đã thay ${replacedAI} câu chưa đạt kiểm chứng.`:''}${correctedAI?` Đã sửa vị trí đáp án của ${correctedAI} câu theo kiểm chứng.`:''}`;
-      $('#aiResult').innerHTML=`${qs.map((q,i)=>`<p class="small">Câu ${i+1}: ${richHtml(q.text)}<br>${q.answers.map((a,j)=>`${SHAPES[j]} ${richHtml(a)}${j===q.correct?' <b>✔</b>':''}`).join('<br>')}</p>`).join('')}
-      <div class="row"><button class="btn green" id="aiSave">💾 Lưu vào thư viện</button><button class="btn light" id="aiEdit">Mở trong trình tạo để sửa</button></div>`;
-      $('#aiSave').onclick=async()=>{ const chk=await checkQuizLimits(qs.length); if(chk!==true) return alert(chk);
-        await store.createQuiz({title:topic,subject:'Tạo bằng AI',questions:qs,ownerUid:me.uid,ownerEmail:me.email}); alert('Đã lưu vào thư viện!'); renderLibrary(); };
-      $('#aiEdit').onclick=()=>renderCreate(qs, topic, 'Tạo bằng AI');
+      showAIResult(qs, `Đã tạo đủ ${qs.length} câu ${hasDoc?'theo kiến thức tài liệu ':''}và kiểm chứng đáp án${extra.note}.${replacedAI?` Đã thay ${replacedAI} câu chưa đạt kiểm chứng.`:''}${correctedAI?` Đã sửa vị trí đáp án của ${correctedAI} câu theo kiểm chứng.`:''}`);
     }catch(e){ if (e?.cancelled || ac.signal.aborted){ $('#aiStatus').textContent='Đã huỷ tạo câu hỏi.'; } else { $('#aiStatus').textContent=''; alert('Tạo đề chưa được: '+e.message); } }
     finally{ clearInterval(statusTimer); $('#doAI').disabled = false; $('#aiCancel').style.display = 'none'; }
   };
@@ -1329,11 +1401,9 @@ async function contestList(){
   if (DEMO){ const out=[]; for(let i=0;i<localStorage.length;i++){ const k=localStorage.key(i); if(k?.startsWith('eq_contest_')) out.push(JSON.parse(localStorage.getItem(k))); } return out.sort((a,b)=>(b.createdAt||0)-(a.createdAt||0)); }
   const ck=(me?.uid||'')+'|'+(me?.role||''); if(__cache.contests && __cache.key===ck && Date.now()-__cache.contestsAt<60000) return __cache.contests;
   let out;
-  if(me?.role==='admin' || !me?.uid){ const sn=await F.getDocs(F.collection(db,'contests')); out=sn.docs.map(d=>({code:d.id,...d.data()})); }
-  else { const col=F.collection(db,'contests'); const byId=new Map();
-    for(const val of [me.uid,'']){ try{ const sn=await F.getDocs(F.query(col,F.where('ownerUid','==',val))); sn.docs.forEach(d=>byId.set(d.id,{code:d.id,...d.data()})); }catch{} }
-    out=[...byId.values()];
-    if(!out.length){ const sn=await F.getDocs(col); out=sn.docs.map(d=>({code:d.id,...d.data()})); } }
+  if(me?.role==='admin'){ const sn=await F.getDocs(F.collection(db,'contests')); out=sn.docs.map(d=>({code:d.id,...d.data()})); }
+  else if(!me?.uid){ out=[]; }
+  else { const sn=await F.getDocs(F.query(F.collection(db,'contests'),F.where('ownerUid','==',me.uid))); out=sn.docs.map(d=>({code:d.id,...d.data()})); }
   out.sort((a,b)=>(b.createdAt||0)-(a.createdAt||0));
   __cache.key=ck; __cache.contests=out; __cache.contestsAt=Date.now(); return out;
 }
@@ -1389,7 +1459,7 @@ async function contestHomeworkRank(code,res){
 
 // Màn hình giáo viên: tạo + quản lý BÀI TẬP (chế độ thứ 3, tách riêng khỏi cuộc thi gián tiếp)
 async function renderHomework(){
-  const quizzes = (await store.listQuizzes()).filter(q=>me?.role==='admin'||!q.ownerUid||q.ownerUid===me?.uid);
+  const quizzes = (await store.listQuizzes()).filter(q=>me?.role==='admin'||q.ownerUid===me?.uid);
   const classes = (await store.listClasses()).filter(c=>me?.role==='admin'||c.ownerUid===me?.uid);
   const mine = (await contestList()).filter(c=>(me?.role==='admin'||c.ownerUid===me?.uid) && c.mode==='homework');
   const now = Date.now();
@@ -1441,7 +1511,7 @@ async function renderHomework(){
 async function renderHomeworkEdit(code){
   const ct = await contestGet(code); if(!ct || ct.mode!=='homework'){ alert('Không tìm thấy bài tập.'); return renderHomework(); }
   const classes = (await store.listClasses()).filter(c=>me?.role==='admin'||c.ownerUid===me?.uid);
-  const quizzes = (await store.listQuizzes()).filter(q=>me?.role==='admin'||!q.ownerUid||q.ownerUid===me?.uid);
+  const quizzes = (await store.listQuizzes()).filter(q=>me?.role==='admin'||q.ownerUid===me?.uid);
   const curQuiz = quizzes.find(q=>q.id===ct.quizId);
   const selected = new Set((Array.isArray(ct.classIds)&&ct.classIds.length)?ct.classIds:(ct.classId?[ct.classId]:[]));
   app.innerHTML=`<div class="card"><h1>✏️ Sửa bài tập</h1>
@@ -1477,7 +1547,7 @@ async function renderHomeworkEdit(code){
 }
 
 async function renderContests(){
-  const quizzes = (await store.listQuizzes()).filter(q=>me?.role==='admin'||!q.ownerUid||q.ownerUid===me?.uid);
+  const quizzes = (await store.listQuizzes()).filter(q=>me?.role==='admin'||q.ownerUid===me?.uid);
   const classes = (await store.listClasses()).filter(c=>me?.role==='admin'||c.ownerUid===me?.uid);
   const mine = (await contestList()).filter(c=>(me?.role==='admin'||c.ownerUid===me?.uid) && c.mode!=='homework');
   const now = Date.now();
@@ -1530,7 +1600,7 @@ async function renderContestGate(code, nickname){
   const now = Date.now(), open = !ct.closed && now>=ct.startAt && now<=ct.endAt;
   const classIds = (Array.isArray(ct.classIds)&&ct.classIds.length)? ct.classIds : (ct.classId?[ct.classId]:[]);
   let gateClasses = [];
-  if (classIds.length){ try{ const allC = await store.listClasses(); gateClasses = allC.filter(c=>classIds.includes(c.id)); }catch{} }
+  if (classIds.length){ try{ gateClasses = (await Promise.all(classIds.map(id=>store.getClass(id)))).filter(Boolean); }catch{} }
   const rosterMode = gateClasses.length>0;
   app.innerHTML = `<div class="card join"${ctBgStyle(ct)}><h1>🏆 ${esc(ct.title)}</h1>
   <p class="small">${ct.className?`Lớp: <b>${esc(ct.className)}</b> • `:''}${ct.mode==='homework' ? (ct.numQuestions>0?`Làm ${ct.numQuestions} câu (chọn ngẫu nhiên từ ${ct.questions.length} câu của bộ đề; thứ tự câu và đáp án xáo trộn mỗi lần làm)`:ct.questions.length+' câu hỏi (thứ tự câu và đáp án xáo trộn mỗi lần làm)') : (ct.numQuestions>0?`Thi ${ct.numQuestions} câu (chọn ngẫu nhiên từ ${ct.questions.length} câu của bộ đề)`:ct.questions.length+' câu hỏi')} • ${attemptLimitOf(ct)===0?'Mỗi em được làm <b>không giới hạn số lần</b>':'Mỗi em được làm tối đa <b>'+attemptLimitOf(ct)+' lần</b>'}${ct.mode==='homework'?`<br>📚 <b>Chế độ bài tập:</b> tổng thời gian làm bài <b>${ct.totalMinutes||45} phút</b> • Tổng điểm <b>${ct.totalPoints||100}</b> (đúng mỗi câu được tổng điểm ÷ số câu, sai 0 điểm)${ct.showRanking?' • Nộp bài xong em xem được xếp hạng của mình':''}`:''}<br>Khung giờ thi: từ <b>${fmtDT(ct.startAt)}</b> đến <b>${fmtDT(ct.endAt)}</b></p>
@@ -1740,7 +1810,7 @@ async function renderContestStats(code){
 
 async function renderReports(){
   const now = Date.now();
-  const mineCt = ct => me?.role==='admin'||!ct.ownerUid||ct.ownerUid===me?.uid;
+  const mineCt = ct => me?.role==='admin'||ct.ownerUid===me?.uid;
   const all = await contestList();
   const ended = all.filter(ct=>mineCt(ct) && (ct.closed || now>ct.endAt)).sort((a,b)=>(b.endAt||0)-(a.endAt||0));
   const open = all.filter(ct=>mineCt(ct) && !ct.closed && now>=ct.startAt && now<=ct.endAt).sort((a,b)=>(a.endAt||0)-(b.endAt||0));
@@ -1762,7 +1832,7 @@ async function renderReports(){
 async function renderContestEdit(code){
   const ct = await contestGet(code); if(!ct){ alert('Không tìm thấy cuộc thi.'); return; }
   const toLocal = ts => new Date(ts - new Date().getTimezoneOffset()*60000).toISOString().slice(0,16);
-  const hwQuizzes = ct.mode==='homework' ? (await store.listQuizzes()).filter(q=>me?.role==='admin'||!q.ownerUid||q.ownerUid===me?.uid) : [];
+  const hwQuizzes = ct.mode==='homework' ? (await store.listQuizzes()).filter(q=>me?.role==='admin'||q.ownerUid===me?.uid) : [];
   const hwCurQuiz = hwQuizzes.find(q=>q.id===ct.quizId);
   app.innerHTML=`<div class="card"><h1>✏️ ${ct.mode==='homework'?'Sửa bài tập':'Sửa cuộc thi'}</h1>
   <p><b>${esc(ct.title)}</b> • Mã phòng thi <b>${esc(ct.code)}</b></p>
